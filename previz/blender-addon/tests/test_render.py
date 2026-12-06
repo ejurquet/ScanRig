@@ -20,6 +20,7 @@ import tempfile
 
 import bpy
 import numpy as np
+import OpenImageIO as oiio
 from mathutils import Matrix, Vector
 
 ADDON_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -93,6 +94,7 @@ def build_and_render(shape, mode, fmt, out):
     monkey = bpy.context.object
     monkey.pass_index = OBJECT_PASS_INDEX
     prop.bool_export_visp = True
+    prop.bool_exif = True
     prop.outputFormat = 'OPEN_EXR' if fmt == 'OPEN_EXR' else 'PNG'
     prop.pngColorDepth = '16' if fmt == 'PNG16' else '8'
     prop.vispObject = monkey
@@ -172,6 +174,23 @@ def check_images(img_dir, cameras, fmt):
             check(np.allclose(background, 0.5, atol=1.0 / max_value),
                   f"{img['passes']['normal']}: background stored as {background} instead of 0.5 "
                   f"(color management applied to the data map?)")
+
+
+def check_exif(img_dir, cameras):
+    for img in cameras['images']:
+        intr = cameras['intrinsics'][img['intrinsics_id']]
+        inp = oiio.ImageInput.open(os.path.join(img_dir, img['image']))
+        check(inp is not None, f"{img['image']}: cannot open with OpenImageIO")
+        spec = inp.spec()
+        inp.close()
+        check(spec.getattribute('Make') == 'ScanRig', f"{img['image']}: EXIF Make missing")
+        focal = spec.getattribute('Exif:FocalLength')
+        check(focal is not None and abs(focal - intr['focal_length_mm']) < 1e-3,
+              f"{img['image']}: EXIF focal length {focal} instead of {intr['focal_length_mm']}")
+        x_res = spec.getattribute('Exif:FocalPlaneXResolution')
+        sensor_width_mm = intr['width'] / x_res * 10 if x_res else None
+        check(sensor_width_mm is not None and abs(sensor_width_mm - intr['sensor_width_mm']) < 1e-3,
+              f"{img['image']}: sensor width from EXIF {sensor_width_mm} instead of {intr['sensor_width_mm']}")
 
 
 def check_generic_json(cameras):
@@ -272,6 +291,7 @@ def main():
     check('pass_encoding' in cameras, "pass encoding missing from cameras.json")
 
     check_images(img_dir, cameras, fmt)
+    check_exif(img_dir, cameras)
     check_generic_json(cameras)
     check_sfm(sfm, nb_images, nb_poses)
     check_visp(img_dir, cameras)

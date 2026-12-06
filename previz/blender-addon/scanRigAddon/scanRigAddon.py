@@ -74,6 +74,12 @@ class ScanRigPanel(bpy.types.Panel):
             row.prop(context.scene.RenderPropertyGroup, "bool_id")
             row = pan_col3.row()
             row.prop(context.scene.RenderPropertyGroup, "bool_beauty")
+            if context.scene.RenderPropertyGroup.bool_beauty:
+                row = pan_col3.row()
+                if scanRigAddon_export.oiio is not None:
+                    row.prop(context.scene.RenderPropertyGroup, "bool_exif")
+                else:
+                    row.label(text="EXIF: OpenImageIO not available")
             row = pan_col3.row()
             row.prop(context.scene.RenderPropertyGroup, "outputFormat")
             if context.scene.RenderPropertyGroup.outputFormat == 'PNG':
@@ -466,6 +472,9 @@ class RenderPropertyGroup(bpy.types.PropertyGroup):
                                         default=True)
 
     # Camera data export management
+    bool_exif: bpy.props.BoolProperty(name="Write EXIF",
+                                      description="Write EXIF metadata (camera, focal length, sensor size) in the beauty images. Needs OpenImageIO (bundled with recent Blender versions)",
+                                      default=True)
     bool_export_json: bpy.props.BoolProperty(name="Export cameras JSON",
                                              description="Write cameras.json (intrinsics and poses, OpenGL conventions) in the export folder",
                                              default=True)
@@ -533,6 +542,7 @@ class RenderOperator(bpy.types.Operator):
         renderProp = context.scene.RenderPropertyGroup
         exporter = scanRigAddon_export.CameraExporter(imgDir)
         exporter.visp_object = renderProp.vispObject
+        exporter.exif = renderProp.bool_exif and scanRigAddon_export.oiio is not None
         exporter.set_output_format(renderProp.outputFormat, renderProp.pngColorDepth,
                                    renderProp.depthNear, renderProp.depthFar)
 

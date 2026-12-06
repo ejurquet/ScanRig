@@ -4,6 +4,12 @@ import json
 import bpy
 from mathutils import Matrix
 
+# OpenImageIO is bundled with recent Blender versions: used to write EXIF metadata
+try:
+    import OpenImageIO as oiio
+except ImportError:
+    oiio = None
+
 """
 Camera data export functions.
 
@@ -102,6 +108,56 @@ def _find_output(img_dir, img_name, suffix=''):
     return None
 
 
+def write_exif(path, intrinsics, maker, model, description):
+    """ Add EXIF metadata (camera, focal length, sensor size) to a rendered image, in place.
+
+    PNG and JPEG get standard EXIF tags; OpenEXR stores them as header attributes
+    (read by OpenImageIO based tools such as AliceVision / Meshroom).
+
+    Args:
+        path (str): the image file
+        intrinsics (dict): the camera intrinsics (see compute_intrinsics)
+        maker, model, description (str): Make, Model and ImageDescription tags
+
+    Returns:
+        bool: True if the metadata was written
+    """
+
+    if oiio is None:
+        return False
+
+    buf = oiio.ImageBuf(path)
+    if not buf.read(force=True):  # load the pixels before overwriting the file
+        print(f"ScanRig EXIF: cannot read {path}: {buf.geterror()}")
+        return False
+
+    sensor_width_cm = intrinsics['sensor_width_mm'] / 10.0
+    sensor_height_cm = intrinsics['sensor_height_mm'] / 10.0
+    spec = buf.specmod()
+    spec.attribute("Make", maker)
+    spec.attribute("Model", model)
+    spec.attribute("ImageDescription", description)
+    spec.attribute("Software", "ScanRig Blender add-on")
+    spec.attribute("Exif:FocalLength", float(intrinsics['focal_length_mm']))
+    spec.attribute("Exif:FocalLengthIn35mmFilm",
+                   int(round(intrinsics['focal_length_mm'] * 36.0 / intrinsics['sensor_width_mm'])))
+    # Sensor size, as a focal plane resolution in pixels per centimeter
+    spec.attribute("Exif:FocalPlaneXResolution", float(intrinsics['width'] / sensor_width_cm))
+    spec.attribute("Exif:FocalPlaneYResolution", float(intrinsics['height'] / sensor_height_cm))
+    spec.attribute("Exif:FocalPlaneResolutionUnit", 3)  # centimeters
+    spec.attribute("Exif:PixelXDimension", int(intrinsics['width']))
+    spec.attribute("Exif:PixelYDimension", int(intrinsics['height']))
+    # Exact sensor width, read by AliceVision
+    spec.attribute("AliceVision:SensorWidth", float(intrinsics['sensor_width_mm']))
+
+    tmp_path = path + ".exif_tmp" + os.path.splitext(path)[1]
+    if not buf.write(tmp_path):
+        print(f"ScanRig EXIF: cannot write {path}: {buf.geterror()}")
+        return False
+    os.replace(tmp_path, path)
+    return True
+
+
 # ---------- Exporter ----------#
 class CameraExporter:
     """ Collect the camera data of every rendered image and write the export files. """
@@ -115,6 +171,7 @@ class CameraExporter:
         self.pass_encoding = None  # how each image type is encoded, see set_output_format
         self.visp_object = None  # object whose pose is exported for ViSP (None = world origin)
         self.visp = False
+        self.exif = False  # write EXIF metadata in the beauty images
 
     def set_output_format(self, file_format, png_bits, depth_near, depth_far):
         """ Describe how the rendered images are encoded (written in cameras.json). """
@@ -173,6 +230,16 @@ class CameraExporter:
 
         match = re.search(r'(\d+)$', cam_obj.name)
 
+        image = _find_output(self.img_dir, img_name)
+        if self.exif and image is not None:
+            description = f"{cam_obj.name}, lighting: {lighting}"
+            if turntable_deg is not None:
+                description += f", turntable: {turntable_deg} deg"
+            if frame is not None:
+                description += f", frame: {frame}"
+            write_exif(os.path.join(self.img_dir, image), self.intrinsics[cam_data.name],
+                       self.maker, f"{self.model} {cam_data.name}", description)
+
         # Object pose in world coordinates (scale removed), for ViSP
         if self.visp_object is not None:
             obj_loc, obj_rot, _ = self.visp_object.matrix_world.decompose()
@@ -181,7 +248,7 @@ class CameraExporter:
             object_world = Matrix.Identity(4)
 
         self.images.append({
-            'image': _find_output(self.img_dir, img_name),
+            'image': image,
             'name': img_name,
             'camera_name': cam_obj.name,
             'camera_id': int(match.group(1)) if match else None,

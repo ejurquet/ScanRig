@@ -52,6 +52,7 @@ There are several buttons you can play with.
         - The ***Render Management*** options:
           - **Render mode:** Here, you can choose if you want to render only with Ambient lights, only with Flash lights (photometry) or with both.
           - Several tick boxes corresponding to the different types of image maps you want to render (*Albedo*, *Depth*, *Normal*, *Id* or *Basic* maps).
+          - **Write EXIF:** Add EXIF metadata to the beauty images (*Make*, *Model*, focal length, 35 mm equivalent focal length, sensor size as focal plane resolution, image description). Standard EXIF in PNG; header attributes in OpenEXR (read by OpenImageIO based tools such as Meshroom). Only shown if the OpenImageIO Python module is available (bundled with recent Blender versions). The pixels are not modified.
           - **Format:** *PNG* (8 or 16 bit) or *OpenEXR*. The data maps (depth, normal, id) are saved with raw values (no view transform), the albedo in plain sRGB.
               - *PNG*: depth remapped between **Near** and **Far**, normals remapped to [0, 1], id stored as the object pass index.
               - *OpenEXR*: float images, metric depth, normals in [-1, 1], raw object pass index. Needed for the ViSP depth.

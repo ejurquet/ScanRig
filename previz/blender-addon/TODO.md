@@ -5,7 +5,6 @@
 ## Table of Contents
 
 - [Done](#done)
-- [EXIF metadata management](#exif-metadata-management)
 - [Meshroom / AliceVision validation](#meshroom--alicevision-validation)
 - [ViSP validation](#visp-validation)
 - [Blender compatibility](#blender-compatibility)
@@ -13,25 +12,17 @@
 #
 ## Done
 * ~~Add EXIF information to the images or find a way to export the data.~~ The data is exported next to the renders (`scanRigAddon_export.py`):
-    * `cameras.json`: intrinsics (focal length, sensor size, principal point) and pose of every image, in OpenGL conventions (described in its `conventions` block), plus the depth map range.
+    * `cameras.json`: intrinsics (focal length, sensor size, principal point) and pose of every image, in OpenGL conventions (described in its `conventions` block), plus the encoding of every map (`pass_encoding`).
     * `cameras.sfm`: AliceVision SfMData with locked intrinsics and poses, and EXIF-like metadata (`Make`, `Model`, `Exif:FocalLength`...) on every view.
 * ~~JSON file generation for OpenGL: export the calibration poses (camera positions and rotations) of the dome.~~ Done by `cameras.json` (`centre`, `rotation`, `view_matrix`).
 * ~~Blender 5 compatibility~~: new compositor API (node group, File Output node, Math/Mix nodes, pass names), world background.
 * ~~Configurable depth map range~~ (Near / Far in the panel).
 * ~~Generate different trajectories of cameras around the object~~: *Trajectory* dome shape (orbit, spiral, sphere, random, custom animation), `scanRigAddon_trajectoryCreation.py`.
 * ViSP export (object pose in the camera frame + camera.xml), as in the ViSP Blender tutorial.
+* ~~Write real EXIF tags inside the image files~~: *Write EXIF* option (OpenImageIO, bundled with Blender 5.3), hidden if OpenImageIO is not available.
 * ~~Output format choice~~ (PNG 8/16 bit or OpenEXR) in the UI, with the encoding of every map in `cameras.json`.
 * ~~Data maps saved with the scene color management~~: depth, normal and id are now saved with raw values, the albedo in plain sRGB.
 * End-to-end tests: `tests/run_tests.sh` (see the readme).
-
-#
-## EXIF metadata management
-* Write real EXIF tags inside the image files. Only needed for software that reads EXIF only: Meshroom can use `cameras.sfm` instead.
-    * study OpenImageIO --> support EXIF + format .exr (https://sites.google.com/site/openimageio/home)
-    https://openimageio.readthedocs.io/en/latest/pythonbindings.html
-    * Check whether the `OpenImageIO` Python module is bundled with the Blender version used.
-    * There isn't yet a standard for storing EXIF data in the OpenEXR format: prefer JPEG/TIFF/PNG for EXIF.
-* If OpenImageIO is not installed, don't propose the EXIF option in the UI.
 
 #
 ## Meshroom / AliceVision validation
@@ -51,6 +42,7 @@
 #
 ## Blender compatibility
 * Test the add-on on Blender 3.x and 4.x (only tested on Blender 5.3).
+    * Check whether these versions bundle the `OpenImageIO` Python module (the *Write EXIF* option is hidden otherwise).
 * Blender 6.0 will remove `Scene.compositing_node_group` and `World.use_nodes` (deprecation warnings in 5.3): update `scanRigAddon_render.py` and `SettingsOperator` when it is released.
 
 #
