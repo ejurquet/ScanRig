@@ -7,6 +7,7 @@ import math
 from scanRigAddon import scanRigAddon_icoCreation
 from scanRigAddon import scanRigAddon_uvCreation
 from scanRigAddon import scanRigAddon_sphereCreation
+from scanRigAddon import scanRigAddon_trajectoryCreation
 # Render functions import
 from scanRigAddon import scanRigAddon_render
 # Camera data export import
@@ -79,6 +80,11 @@ class ScanRigPanel(bpy.types.Panel):
             row.prop(context.scene.RenderPropertyGroup, "bool_export_json")
             row = pan_col3.row()
             row.prop(context.scene.RenderPropertyGroup, "bool_export_sfm")
+            row = pan_col3.row()
+            row.prop(context.scene.RenderPropertyGroup, "bool_export_visp")
+            if context.scene.RenderPropertyGroup.bool_export_visp:
+                row = pan_col3.row()
+                row.prop(context.scene.RenderPropertyGroup, "vispObject")
             row = pan_col3.row()
             row.operator('object.scanrig_render')
         else:
@@ -192,6 +198,31 @@ class SetupOperator(bpy.types.Operator):
     nbRing: bpy.props.IntProperty(name="Number of rings", description="Number of sphere's rings", default=8, min=3,
                                   max=16, step=1)
 
+    # - Trajectory
+    trajectoryType: bpy.props.EnumProperty(name="Trajectory", description="Shape of the camera trajectory",
+                                           items=[
+                                               ('ORBIT', 'Orbit', 'Circle around the object at a fixed elevation'),
+                                               ('SPIRAL', 'Spiral',
+                                                'Several turns, from the minimum to the maximum elevation'),
+                                               ('SPHERE', 'Sphere',
+                                                'Points evenly spread around the object (Fibonacci sphere)'),
+                                               ('RANDOM', 'Random', 'Random points around the object'),
+                                               ('CUSTOM', 'Custom',
+                                                'Animate Camera_0 yourself: the scene frame range is rendered')
+                                           ], default='ORBIT')
+    nbFrames: bpy.props.IntProperty(name="Number of Images", description="Number of images along the trajectory",
+                                    default=36, min=1, max=1000)
+    orbitElevation: bpy.props.FloatProperty(name="Elevation", description="Elevation (in degrees) of the orbit",
+                                            default=20, min=-85, max=85)
+    minElevation: bpy.props.FloatProperty(name="Min Elevation", description="Lowest elevation (in degrees)",
+                                          default=-20, min=-85, max=85)
+    maxElevation: bpy.props.FloatProperty(name="Max Elevation", description="Highest elevation (in degrees)",
+                                          default=60, min=-85, max=85)
+    nbTurns: bpy.props.FloatProperty(name="Number of Turns", description="Number of turns of the spiral",
+                                     default=3, min=0.1, max=50)
+    randomSeed: bpy.props.IntProperty(name="Seed", description="Random seed (same seed = same trajectory)",
+                                      default=0, min=0)
+
     # - Dome distance (original value at 1)
     domeDistance: bpy.props.FloatProperty(name="Dome Distance",
                                           description="Distance (in meters) from the center of the world", default=1,
@@ -230,6 +261,11 @@ class SetupOperator(bpy.types.Operator):
             # Create arc within a sphere
             scanRigAddon_sphereCreation.create(context, self, cameras)
             context.scene.RenderPropertyGroup.nbCam = self.nbCamera
+
+        elif domeShape == "T":
+            # Create a moving camera
+            nbCameras = scanRigAddon_trajectoryCreation.create(context, self, cameras)
+            context.scene.RenderPropertyGroup.nbCam = nbCameras
 
         context.scene.RenderPropertyGroup.renderReady = True  # Set rendering Ready
 
@@ -281,6 +317,34 @@ class SetupOperator(bpy.types.Operator):
                 row.prop(self, "nbSegment")
                 row = col2.row()
                 row.prop(self, "nbRing")
+
+            if domeShape == "T":
+                col2 = layout.column()
+                col2.label(text="Trajectory Management")
+
+                row = col2.row()
+                row.prop(self, "trajectoryType")
+                row = col2.row()
+                row.prop(self, "camDistance")
+                if self.trajectoryType != 'CUSTOM':
+                    row = col2.row()
+                    row.prop(self, "nbFrames")
+                if self.trajectoryType == 'ORBIT':
+                    row = col2.row()
+                    row.prop(self, "orbitElevation")
+                if self.trajectoryType in ('SPIRAL', 'SPHERE', 'RANDOM'):
+                    row = col2.row()
+                    row.prop(self, "minElevation")
+                    row.prop(self, "maxElevation")
+                if self.trajectoryType == 'SPIRAL':
+                    row = col2.row()
+                    row.prop(self, "nbTurns")
+                if self.trajectoryType == 'RANDOM':
+                    row = col2.row()
+                    row.prop(self, "randomSeed")
+                if self.trajectoryType == 'CUSTOM':
+                    row = col2.row()
+                    row.label(text="Animate Camera_0, the frame range is rendered")
 
             col3 = layout.column()
             col3.label(text="Dome Management")
@@ -393,6 +457,11 @@ class RenderPropertyGroup(bpy.types.PropertyGroup):
     bool_export_sfm: bpy.props.BoolProperty(name="Export Meshroom SfM",
                                             description="Write cameras.sfm (AliceVision SfMData with known intrinsics and poses) in the export folder. Needs the Beauty render",
                                             default=True)
+    bool_export_visp: bpy.props.BoolProperty(name="Export ViSP poses",
+                                             description="Write the object pose in the camera frame (cMo) of every image and the camera parameters in the ViSP format (visp folder)",
+                                             default=False)
+    vispObject: bpy.props.PointerProperty(name="Object", type=bpy.types.Object,
+                                          description="Object whose pose is exported for ViSP. If empty, the world origin is used")
 
     # Dome shape management
     domeShape: bpy.props.EnumProperty(name='Camera Dome Shape', description='Choose the shape of the camera dome',
@@ -402,7 +471,9 @@ class RenderPropertyGroup(bpy.types.PropertyGroup):
                                           ('I', 'Icosahedron',
                                            'Place the cameras along the vertices of an Icosahedron'),
                                           ('U', 'UV Sphere',
-                                           'Place the cameras along the vertices of an UV Sphere')
+                                           'Place the cameras along the vertices of an UV Sphere'),
+                                          ('T', 'Trajectory',
+                                           'Move one camera along a trajectory around the object')
                                       }, default='S')
 
 
@@ -446,6 +517,7 @@ class RenderOperator(bpy.types.Operator):
 
         renderProp = context.scene.RenderPropertyGroup
         exporter = scanRigAddon_export.CameraExporter(imgDir)
+        exporter.visp_object = renderProp.vispObject
         if renderProp.bool_depth:
             exporter.depth_range = (renderProp.depthNear, renderProp.depthFar)
 
@@ -504,6 +576,25 @@ class RenderOperator(bpy.types.Operator):
 
                             light.data.energy = 0
 
+        elif domeShape == "T":
+            # ----------- TRAJECTORY RENDER -----------#
+            scene = context.scene
+            cam = camerasObjs[0]
+            scene.camera = cam
+
+            for light in ledLightsObjs:
+                light.data.energy = 15
+
+            for frame in range(scene.frame_start, scene.frame_end + 1):
+                scene.frame_set(frame)
+                imgName = f"{cam.name}_frame{frame:04d}_ambiant"
+                scanRigAddon_render.render(context, imgDir, imgName)
+                exporter.add(context, cam, imgName,
+                             lighting='ambiant', frame=frame)
+
+            for light in ledLightsObjs:
+                light.data.energy = 0
+
         else:
             for light in ledLightsObjs:
                 light.data.energy = 15
@@ -522,7 +613,8 @@ class RenderOperator(bpy.types.Operator):
             self.report({'WARNING'},
                         "Meshroom SfM export skipped: it needs the Beauty render")
         written = exporter.write(generic_json=renderProp.bool_export_json,
-                                 alicevision_sfm=renderProp.bool_export_sfm and renderProp.bool_beauty)
+                                 alicevision_sfm=renderProp.bool_export_sfm and renderProp.bool_beauty,
+                                 visp=renderProp.bool_export_visp)
         for path in written:
             print(f"Camera data exported to {path}")
 

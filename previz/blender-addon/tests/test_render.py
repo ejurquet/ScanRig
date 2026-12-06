@@ -7,8 +7,9 @@ every pass enabled, then checks the rendered images and the camera exports.
 Usage (see run_tests.sh):
     blender -b --factory-startup --python-exit-code 1 --python tests/test_render.py -- <shape> <mode> [output_dir]
 
-    shape : S (spinning arc), I (icosahedron) or U (UV sphere)
-    mode  : A (ambiant), P (photometry) or AP (both); only used by the S shape
+    shape : S (spinning arc), I (icosahedron), U (UV sphere) or T (trajectory)
+    mode  : S shape: A (ambiant), P (photometry) or AP (both)
+            T shape: ORBIT, SPIRAL, SPHERE, RANDOM or CUSTOM
 """
 
 import os
@@ -18,6 +19,7 @@ import tempfile
 
 import bpy
 import numpy as np
+from mathutils import Matrix, Vector
 
 ADDON_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ADDON_DIR)
@@ -28,6 +30,10 @@ OBJECT_PASS_INDEX = 128
 ROT_ANGLE = 180
 STEP_DIVIDER = 2
 NB_FLASHES = 6
+NB_FRAMES = 6
+CAM_DISTANCE = 0.5
+MIN_ELEVATION, MAX_ELEVATION, ORBIT_ELEVATION = -20, 60, 20
+CUSTOM_POSITIONS = [(0.5, 0, 0.1), (0, 0.5, 0.2), (-0.4, -0.2, 0.3)]
 
 
 # ---------- Helpers ----------#
@@ -66,14 +72,30 @@ def build_and_render(shape, mode, out):
 
     prop = scene.RenderPropertyGroup
     prop.domeShape = shape
-    bpy.ops.object.scanrig_setup(nbCamera=2, nbSegment=4, nbRing=3)
+    if shape == 'T':
+        bpy.ops.object.scanrig_setup(trajectoryType=mode, nbFrames=NB_FRAMES, camDistance=CAM_DISTANCE,
+                                     orbitElevation=ORBIT_ELEVATION, minElevation=MIN_ELEVATION,
+                                     maxElevation=MAX_ELEVATION, nbTurns=2, randomSeed=3)
+        if mode == 'CUSTOM':
+            # Animate the camera by hand, as a user would
+            cam = scene.objects['Camera_0']
+            for frame, position in enumerate(CUSTOM_POSITIONS, start=1):
+                cam.location = position
+                cam.keyframe_insert(data_path='location', frame=frame)
+            scene.frame_start, scene.frame_end = 1, len(CUSTOM_POSITIONS)
+    else:
+        bpy.ops.object.scanrig_setup(nbCamera=2, nbSegment=4, nbRing=3)
 
     bpy.ops.mesh.primitive_monkey_add(size=0.25)
-    bpy.context.object.pass_index = OBJECT_PASS_INDEX
+    monkey = bpy.context.object
+    monkey.pass_index = OBJECT_PASS_INDEX
+    prop.bool_export_visp = True
+    prop.vispObject = monkey
 
     prop.rotAngle = ROT_ANGLE
     prop.stepDividerPhotometry = STEP_DIVIDER
-    prop.renderMode = mode
+    if shape == 'S':
+        prop.renderMode = mode
 
     # The add-on writes next to the saved .blend file
     bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out, 'test.blend'))
@@ -84,6 +106,9 @@ def build_and_render(shape, mode, out):
 
 def expected_counts(shape, mode, nb_cam):
     """ Return (number of images, number of distinct poses). """
+    if shape == 'T':
+        n = len(CUSTOM_POSITIONS) if mode == 'CUSTOM' else NB_FRAMES
+        return n, n
     if shape != 'S':
         return nb_cam, nb_cam
     ambiant_steps = 360 // ROT_ANGLE
@@ -137,6 +162,46 @@ def check_generic_json(cameras):
               f"{img['image']}: origin projects to ({u:.1f}, {v:.1f}) instead of the centre")
 
 
+def check_trajectory(cameras, mode):
+    centres = [Vector(img['blender']['centre']) for img in cameras['images']]
+    check([img['frame'] for img in cameras['images']] == list(range(1, len(centres) + 1)),
+          "trajectory frames are not 1..N")
+    if mode == 'CUSTOM':
+        for c, expected in zip(centres, CUSTOM_POSITIONS):
+            check((c - Vector(expected)).length < 1e-4, f"custom camera at {tuple(c)} instead of {expected}")
+        return
+
+    elevations = []
+    for c in centres:
+        check(abs(c.length - CAM_DISTANCE) < 1e-4, f"camera at distance {c.length:.4f} instead of {CAM_DISTANCE}")
+        elevations.append(np.degrees(np.arcsin(c.z / c.length)))
+    if mode == 'ORBIT':
+        check(np.allclose(elevations, ORBIT_ELEVATION, atol=1e-3), f"orbit elevations {elevations}")
+    else:
+        check(min(elevations) >= MIN_ELEVATION - 1e-3 and max(elevations) <= MAX_ELEVATION + 1e-3,
+              f"elevations {elevations} outside [{MIN_ELEVATION}, {MAX_ELEVATION}]")
+    if mode == 'SPIRAL':
+        check(abs(elevations[0] - MIN_ELEVATION) < 1e-3 and abs(elevations[-1] - MAX_ELEVATION) < 1e-3,
+              "spiral does not go from the min to the max elevation")
+    check(len({tuple(np.round(c, 4)) for c in centres}) == len(centres), "two images at the same position")
+
+
+def check_visp(img_dir, cameras):
+    """ The test object is at the origin with no rotation: cMo is the world-to-camera
+    pose, its translation is the origin in the (computer vision) camera frame. """
+    xml = open(os.path.join(img_dir, 'visp', 'camera.xml')).read()
+    check('<px>' in xml and 'perspectiveProjWithoutDistortion' in xml, "camera.xml is incomplete")
+    for img in cameras['images']:
+        c_m_o = np.loadtxt(os.path.join(img_dir, img['visp_pose']))
+        check(c_m_o.shape == (4, 4), f"{img['visp_pose']}: not a 4x4 matrix")
+        check(np.allclose(c_m_o[:3, :3] @ c_m_o[:3, :3].T, np.eye(3), atol=1e-5),
+              f"{img['visp_pose']}: rotation is not orthonormal")
+        t = c_m_o[:3, 3]
+        distance = np.linalg.norm(img['blender']['centre'])
+        check(abs(t[0]) < 1e-4 and abs(t[1]) < 1e-4 and abs(t[2] - distance) < 1e-4,
+              f"{img['visp_pose']}: object at {t} in the camera frame instead of (0, 0, {distance:.3f})")
+
+
 def check_sfm(sfm, nb_images, nb_poses):
     check(len(sfm['views']) == nb_images, f"{len(sfm['views'])} sfm views instead of {nb_images}")
     check(len(sfm['poses']) == nb_poses, f"{len(sfm['poses'])} sfm poses instead of {nb_poses}")
@@ -181,6 +246,9 @@ def main():
     check_images(img_dir, cameras)
     check_generic_json(cameras)
     check_sfm(sfm, nb_images, nb_poses)
+    check_visp(img_dir, cameras)
+    if shape == 'T':
+        check_trajectory(cameras, mode)
 
     print(f"---------- PASSED: shape={shape} mode={mode} ({nb_images} images, {nb_poses} poses) ----------")
 

@@ -15,7 +15,7 @@ bl_info = {
 # Register
 modulesNames = ['scanRigAddon', 'scanRigAddon_icoCreation',
                 'scanRigAddon_uvCreation', 'scanRigAddon_sphereCreation', 'scanRigAddon_render',
-                'scanRigAddon_export']
+                'scanRigAddon_export', 'scanRigAddon_trajectoryCreation']
 
 modulesFullNames = {}
 for currentModuleName in modulesNames:

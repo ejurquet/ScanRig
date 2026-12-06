@@ -7,6 +7,7 @@
 - [Done](#done)
 - [EXIF metadata management](#exif-metadata-management)
 - [Meshroom / AliceVision validation](#meshroom--alicevision-validation)
+- [ViSP validation](#visp-validation)
 - [Blender compatibility](#blender-compatibility)
 - [Various improvements](#various-improvements)
 
@@ -18,6 +19,8 @@
 * ~~JSON file generation for OpenGL: export the calibration poses (camera positions and rotations) of the dome.~~ Done by `cameras.json` (`centre`, `rotation`, `view_matrix`).
 * ~~Blender 5 compatibility~~: new compositor API (node group, File Output node, Math/Mix nodes, pass names), world background.
 * ~~Configurable depth map range~~ (Near / Far in the panel).
+* ~~Generate different trajectories of cameras around the object~~: *Trajectory* dome shape (orbit, spiral, sphere, random, custom animation), `scanRigAddon_trajectoryCreation.py`.
+* ViSP export (object pose in the camera frame + camera.xml), as in the ViSP Blender tutorial.
 * End-to-end tests: `tests/run_tests.sh` (see the readme).
 
 #
@@ -38,12 +41,19 @@
 * Build a Meshroom pipeline that uses the known poses (e.g. skip feature matching / SfM and go to triangulation / meshing).
 
 #
+## ViSP validation
+* Run the ViSP tracking tutorial on images rendered with the *Trajectory* shape (not tested with ViSP yet).
+    * Check that `visp/camera.xml` is read by `vpXmlParserCamera`.
+    * The ViSP tutorial expects the depth as OpenEXR (`depth/Image%04d.exr`, metric depth): it needs the OpenEXR output format (see EXIF section), our PNG depth map is remapped between Near and Far.
+    * The tutorial reads `images/%04d.jpg` and `camera_poses/Camera_%03d.txt`: rename / convert the renders, or adapt the reader.
+* The trajectory camera tracks the target with a Track To constraint: avoid elevations close to +/-90 degrees (the camera roll becomes unstable), the UI limits them to +/-85.
+
+#
 ## Blender compatibility
 * Test the add-on on Blender 3.x and 4.x (only tested on Blender 5.3).
 * Blender 6.0 will remove `Scene.compositing_node_group` and `World.use_nodes` (deprecation warnings in 5.3): update `scanRigAddon_render.py` and `SettingsOperator` when it is released.
 
 #
 ## Various improvements
-* Generate different trajectories of cameras around the object.
 * Normal and depth maps are saved with the scene color management (view transform) applied: check whether raw values are needed (`save_as_render`, or OpenEXR output).
 #

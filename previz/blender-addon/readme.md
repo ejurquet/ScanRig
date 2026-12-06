@@ -35,7 +35,14 @@ There are several buttons you can play with.
 
 - **Set Project Settings:** Set the Blender project to correspond to the FSCAM_CU135 specifications and to optimize the rendering (Cycles with GPU, etc). On the bottom left of the 3D Viewer, you should see a *Set Project Settings* window you can expand. Inside, you can control different render settings.
 - **Clean The Scene:** Remove absolutely every object of the scene.
-- **Setup The Scene:** Create cameras and lights to correspond to whichever ScanRig model is chosen in the <ins>Camera Dome Shape</ins> scroll menu above (*Sphere*, *Icosahedron* or *UV Sphere*). When you press this button, several options will appear.
+- **Setup The Scene:** Create cameras and lights to correspond to whichever ScanRig model is chosen in the <ins>Camera Dome Shape</ins> scroll menu above (*Sphere*, *Icosahedron*, *UV Sphere* or *Trajectory*). When you press this button, several options will appear.
+
+  - With the ***Trajectory*** shape, a single camera (*Camera_0*) moves around the object and always aims at the *TrajectoryTarget* empty (world origin). It gets one location keyframe per image, so the trajectory can be previewed with the timeline. Trajectory types:
+      - **Orbit:** a circle at a fixed elevation.
+      - **Spiral:** several turns, from the minimum to the maximum elevation.
+      - **Sphere:** points evenly spread around the object between the minimum and maximum elevations (Fibonacci sphere).
+      - **Random:** random points between the minimum and maximum elevations (same seed = same trajectory).
+      - **Custom:** animate *Camera_0* yourself (location keyframes); every frame of the scene frame range is rendered.
 
   -  On the bottom left of the 3D Viewer, you should see a *Setup The Scene* window you can expand. Inside, you can control the location of the elements.
   -  In the *ScanRig* panel, you can now define several more options:
@@ -47,6 +54,7 @@ There are several buttons you can play with.
           - Several tick boxes corresponding to the different types of image maps you want to render (*Albedo*, *Depth*, *Normal*, *Id* or *Basic* maps).
           - **Export cameras JSON:** Write *cameras.json* in the export folder: intrinsics (focal length, sensor size, principal point) and pose (centre, rotation, view matrix) of every rendered image, in OpenGL conventions. The `conventions` block at the top of the file describes every field.
           - **Export Meshroom SfM:** Write *cameras.sfm* in the export folder: an AliceVision SfMData file with the known (locked) intrinsics and poses, to be used in Meshroom. Needs the *Beauty* render.
+          - **Export ViSP poses:** Write a *visp* folder in the export folder, in the format of the [ViSP Blender tutorial](https://visp-doc.inria.fr/doxygen/visp-3.2.0/tutorial-tracking-mb-generic-rgbd-Blender.html): *camera.xml* (camera parameters) and *camera_poses/Camera_NNN.txt* (pose of the chosen **Object** in the camera frame, cMo, one 4x4 matrix per image). If no object is chosen, the world origin is used. The image of each pose file is given by the `visp_pose` field of *cameras.json*.
           - **Start Render:** Start the rendering process. Please, make sure to open the console (on Windows, you can do it inside *Window/Toggle System Console* - on Linux/OSX, it is better to launch Blender directly with the terminal). When a camera will have completed its task, you will have to tell if you want to continue the process or not (with the console).
 
 :construction: Before launching the render, you **have to save** the Blender file. If you do not, the script will crash because it needs the project to be saved somewhere to create a folder *img* next to it for saving the renders.
@@ -66,7 +74,7 @@ Result:
 
 ## Tests
 
-End-to-end tests render a small scene for each dome shape (spinning arc in ambiant & photometry, icosahedron, UV sphere) and check the rendered images (beauty, albedo, depth, normal, id) and the camera exports (`cameras.json`, `cameras.sfm`).
+End-to-end tests render a small scene for each dome shape (spinning arc in ambiant & photometry, icosahedron, UV sphere, and every trajectory type) and check the rendered images (beauty, albedo, depth, normal, id), the camera exports (`cameras.json`, `cameras.sfm`, ViSP poses) and the trajectories.
 
 ```
 tests/run_tests.sh

@@ -11,6 +11,8 @@ During a render, every rendered image is registered in a CameraExporter. At the
 end of the render, the exporter writes:
     - cameras.json : generic JSON (OpenGL conventions), usable outside of Blender.
     - cameras.sfm  : AliceVision / Meshroom SfMData file with known intrinsics and poses.
+    - visp/        : ViSP files: camera.xml (intrinsics) and camera_poses/Camera_NNN.txt
+                     (object pose in the camera frame, cMo, one 4x4 matrix per image).
 
 Coordinate systems:
     - Blender world      : right-handed, Z up.
@@ -111,8 +113,10 @@ class CameraExporter:
         self.images = []
         self.intrinsics = {}  # camera data name -> intrinsics dict
         self.depth_range = None  # (near, far) in meters, if a depth map is rendered
+        self.visp_object = None  # object whose pose is exported for ViSP (None = world origin)
+        self.visp = False
 
-    def add(self, context, cam_obj, img_name, lighting=None, turntable_deg=None):
+    def add(self, context, cam_obj, img_name, lighting=None, turntable_deg=None, frame=None):
         """ Register an image just rendered with the given camera.
 
         Args:
@@ -121,6 +125,7 @@ class CameraExporter:
             img_name (str): the image name (without extension) given to the render
             lighting (str): lighting description (ambiant, flash light name, ...)
             turntable_deg (int): rotation of the rig (in degrees) for this image
+            frame (int): frame number for this image (moving camera)
         """
 
         context.view_layer.update()  # make sure matrix_world is up to date
@@ -142,6 +147,13 @@ class CameraExporter:
 
         match = re.search(r'(\d+)$', cam_obj.name)
 
+        # Object pose in world coordinates (scale removed), for ViSP
+        if self.visp_object is not None:
+            obj_loc, obj_rot, _ = self.visp_object.matrix_world.decompose()
+            object_world = Matrix.Translation(obj_loc) @ obj_rot.to_matrix().to_4x4()
+        else:
+            object_world = Matrix.Identity(4)
+
         self.images.append({
             'image': _find_output(self.img_dir, img_name),
             'name': img_name,
@@ -150,14 +162,19 @@ class CameraExporter:
             'intrinsics_id': cam_data.name,
             'lighting': lighting,
             'turntable_deg': turntable_deg,
+            'frame': frame,
             'passes': passes,
             'center_blender': loc.copy(),
             'rotation_c2w_blender': rot_c2w.copy(),
+            'object_world': object_world,
         })
 
-    def write(self, generic_json=True, alicevision_sfm=True):
+    def write(self, generic_json=True, alicevision_sfm=True, visp=False):
         """ Write the export files. Returns the list of written file paths. """
+        self.visp = visp
         written = []
+        if visp:
+            written.append(self._write_visp())
         if generic_json:
             written.append(self._write_generic_json())
         if alicevision_sfm:
@@ -167,7 +184,7 @@ class CameraExporter:
     # - Generic JSON (OpenGL conventions)
     def _write_generic_json(self):
         images = []
-        for img in self.images:
+        for i, img in enumerate(self.images):
             center_gl = BLENDER_TO_GL_WORLD @ img['center_blender']
             rot_c2w_gl = BLENDER_TO_GL_WORLD @ img['rotation_c2w_blender']
 
@@ -184,6 +201,8 @@ class CameraExporter:
                 'intrinsics_id': img['intrinsics_id'],
                 'lighting': img['lighting'],
                 'turntable_deg': img['turntable_deg'],
+                'frame': img['frame'],
+                'visp_pose': self._visp_pose_name(i) if self.visp else None,
                 'centre': list(center_gl),
                 'rotation': _matrix_to_list(rot_c2w_gl),
                 'view_matrix': _matrix_to_list(view),
@@ -219,6 +238,46 @@ class CameraExporter:
         with open(path, 'w') as f:
             json.dump(data, f, indent=4)
         return path
+
+    # - ViSP
+    @staticmethod
+    def _visp_pose_name(index):
+        return os.path.join('visp', 'camera_poses', f"Camera_{index + 1:03d}.txt")
+
+    def _write_visp(self):
+        visp_dir = os.path.join(self.img_dir, 'visp')
+        os.makedirs(os.path.join(visp_dir, 'camera_poses'), exist_ok=True)
+
+        # Object pose in the camera frame (computer vision camera axes), as in the
+        # ViSP Blender tutorial: cMo = M * (camera world matrix)^-1 * (object world matrix)
+        to_cv = GL_TO_CV_CAMERA.to_4x4()
+        for i, img in enumerate(self.images):
+            cam_world = Matrix.Translation(img['center_blender']) @ img['rotation_c2w_blender'].to_4x4()
+            c_m_o = to_cv @ cam_world.inverted() @ img['object_world']
+            with open(os.path.join(self.img_dir, self._visp_pose_name(i)), 'w') as f:
+                for row in c_m_o:
+                    f.write(' '.join(repr(float(v)) for v in row) + '\n')
+
+        # Camera parameters (vpXmlParserCamera format, perspective model without distortion)
+        lines = ['<?xml version="1.0"?>', '<root>']
+        for name, intr in self.intrinsics.items():
+            lines += ['  <camera>',
+                      f'    <name>{name}</name>',
+                      f"    <image_width>{intr['width']}</image_width>",
+                      f"    <image_height>{intr['height']}</image_height>",
+                      '    <model>',
+                      '      <type>perspectiveProjWithoutDistortion</type>',
+                      f"      <px>{intr['fx']!r}</px>",
+                      f"      <py>{intr['fy']!r}</py>",
+                      f"      <u0>{intr['cx']!r}</u0>",
+                      f"      <v0>{intr['cy']!r}</v0>",
+                      '    </model>',
+                      '  </camera>']
+        lines.append('</root>')
+        path = os.path.join(visp_dir, 'camera.xml')
+        with open(path, 'w') as f:
+            f.write('\n'.join(lines) + '\n')
+        return visp_dir
 
     # - AliceVision / Meshroom SfMData
     def _write_sfm(self):

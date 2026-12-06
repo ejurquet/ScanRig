@@ -21,7 +21,7 @@ echo "Outputs: $OUT_ROOT"
 
 failed=0
 # shape mode
-for case in "S AP" "I A" "U A"; do
+for case in "S AP" "I A" "U A" "T ORBIT" "T SPIRAL" "T SPHERE" "T RANDOM" "T CUSTOM"; do
     set -- $case
     log="$OUT_ROOT/$1_$2.log"
     if "$BLENDER" -b --factory-startup --python-exit-code 1 \
