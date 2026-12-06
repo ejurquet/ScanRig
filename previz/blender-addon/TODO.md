@@ -26,10 +26,9 @@
 
 #
 ## Meshroom / AliceVision validation
-* Load `cameras.sfm` in Meshroom and check that the cameras are placed and oriented correctly (not tested yet).
-    * The rotation is written assuming AliceVision stores the world-to-camera rotation column-major. If the cameras look flipped, transpose the rotation in `_write_sfm`.
-    * The file uses the SfMData format version `1.0.0` (`pxFocalLength`, absolute `principalPoint`): check it loads with the AliceVision version used.
-* Build a Meshroom pipeline that uses the known poses (e.g. skip feature matching / SfM and go to triangulation / meshing).
+* `cameras.sfm` was checked against the AliceVision source code (develop branch, SfMData format 1.2.14): rotation convention, mandatory keys of views, intrinsics and poses, version 1.0.0 fields (`pxInitialFocalLength`, absolute `principalPoint`) and the `pinhole` type are supported. It has not been loaded in Meshroom yet.
+    * Meshroom is not available on macOS: use a Windows / Linux computer with an NVIDIA GPU (needed for the depth maps), or an AliceVision Docker image to at least load the file (e.g. `aliceVision_convertSfMFormat`).
+* Build a Meshroom pipeline that uses the known poses (e.g. SfMTransfer with `cameras.sfm` as reference, then PrepareDenseScene, DepthMap, Meshing, Texturing).
 
 #
 ## ViSP validation

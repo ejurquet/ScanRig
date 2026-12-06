@@ -457,7 +457,8 @@ class CameraExporter:
             if pose_key not in pose_ids:
                 pose_id = str(len(pose_ids) + 1)
                 pose_ids[pose_key] = pose_id
-                # AliceVision saves the world-to-camera rotation R column-major,
+                # AliceVision saves the world-to-camera rotation R column-major
+                # (saveMatrix in sfmDataIO/jsonIO.hpp, x_cam = R (X - C) in Pose3.hpp),
                 # which is the camera-to-world rotation written row-major.
                 poses.append({
                     'poseId': pose_id,
