@@ -1,15 +1,79 @@
-import sys
 import os
-import math
-import re
 import bpy
-from glob import glob
 
 """
 Render functions
+
+The compositor Python API changed a lot in Blender 5.0 (node group instead of
+scene.node_tree, new File Output node, generic Math/Mix nodes, renamed passes).
+The helpers below detect which API is available and use it, so the same code
+runs on Blender 2.8x to 5.x.
 """
 
 
+# ---------- Compositor compatibility helpers ----------#
+def _get_compositor_tree(scene):
+    """ Return the scene compositor node tree, creating it if needed. """
+
+    if hasattr(scene, 'node_tree'):  # Blender < 5.0
+        scene.use_nodes = True
+        return scene.node_tree
+
+    # Blender 5.0+: the compositor is a node group assigned to the scene
+    tree = scene.compositing_node_group
+    if tree is None:
+        tree = bpy.data.node_groups.new(
+            "ScanRig Compositing", 'CompositorNodeTree')
+        scene.compositing_node_group = tree
+    return tree
+
+
+def _new_node(nodes, *types):
+    """ Create a node with the first type available in this Blender version. """
+
+    for t in types:
+        try:
+            return nodes.new(type=t)
+        except RuntimeError:
+            continue
+    raise RuntimeError(f"None of the node types {types} is available")
+
+
+def _pass_output(render_layers, *names):
+    """ Return the render layer output, trying every name a pass had across versions. """
+
+    for name in names:
+        if name in render_layers.outputs:
+            return render_layers.outputs[name]
+    raise KeyError(
+        f"Render pass {names[0]} not found. Is the render engine set to Cycles?")
+
+
+def _new_file_output(nodes, label, img_dir, img_name, suffix, socket_type, file_format):
+    """ Create a File Output node writing '<img_dir>/<img_name><suffix>'.
+
+    Returns:
+        (node, input socket) : the node and the socket to link the image to
+    """
+
+    node = nodes.new(type="CompositorNodeOutputFile")
+    node.label = label
+
+    if hasattr(node, 'file_slots'):  # Blender < 5.0
+        node.base_path = ''
+        node.file_slots[0].use_node_format = True
+        node.file_slots[0].path = os.path.join(img_dir, img_name) + suffix
+    else:  # Blender 5.0+
+        node.format.media_type = 'IMAGE'
+        node.directory = img_dir
+        node.file_name = img_name
+        node.file_output_items.new(socket_type, suffix)
+
+    node.format.file_format = file_format
+    return node, node.inputs[0]
+
+
+# ---------- Render ----------#
 def render(context, imgDir, imgName):
     """ Render the scene.
 
@@ -21,20 +85,21 @@ def render(context, imgDir, imgName):
 
     # Set up rendering
     scene = context.scene
-    render = context.scene.render
     renderProp = context.scene.RenderPropertyGroup
 
-    scene.use_nodes = True
-    if bpy.app.version < (3, 0, 0):
-        scene.view_layers["View Layer"].use_pass_normal = True
-        scene.view_layers["View Layer"].use_pass_diffuse_color = True
-        scene.view_layers["View Layer"].use_pass_object_index = True
+    # Enable the passes needed by the compositor
+    view_layer = context.view_layer
+    view_layer.use_pass_z = True
+    view_layer.use_pass_normal = True
+    view_layer.use_pass_diffuse_color = True
+    view_layer.use_pass_object_index = True
 
-    nodes = context.scene.node_tree.nodes
-    links = context.scene.node_tree.links
+    tree = _get_compositor_tree(scene)
+    nodes = tree.nodes
+    links = tree.links
 
     # Clear default nodes
-    for n in nodes:
+    for n in list(nodes):
         nodes.remove(n)
 
     # Create input render layer node
@@ -45,105 +110,103 @@ def render(context, imgDir, imgName):
 
     if renderProp.bool_depth:
         # Create depth output nodes
-        depth_file_output = nodes.new(type="CompositorNodeOutputFile")
-        depth_file_output.label = 'Depth Output'
-        depth_file_output.base_path = ''
-        depth_file_output.file_slots[0].use_node_format = True
-        depth_file_output.format.file_format = format
+        depth_file_output, depth_input = _new_file_output(
+            nodes, 'Depth Output', imgDir, imgName, "_depth", 'FLOAT', format)
         depth_file_output.format.color_depth = color_depth
+        depth = _pass_output(render_layers, 'Depth')
+
         if format == 'OPEN_EXR':
-            links.new(render_layers.outputs['Depth'],
-                      depth_file_output.inputs[0])
+            links.new(depth, depth_input)
         else:
             depth_file_output.format.color_mode = "BW"
 
-            # Remap as other types can not represent the full range of depth.
-            map = nodes.new(type="CompositorNodeMapValue")
-            # Size is chosen kind of arbitrarily, try out until you're satisfied with resulting depth map.
-            map.offset = [-0.7]
-            map.size = [1.4]
-            map.use_min = True
-            map.min = [0]
+            # Remap as other types can not represent the full range of depth:
+            # value = (depth - near) / (far - near), clamped to [0, 1]
+            near = renderProp.depthNear
+            far = max(renderProp.depthFar, near + 1e-3)
+            size = 1.0 / (far - near)
+            map = _new_node(nodes, 'CompositorNodeMapValue', 'ShaderNodeMath')
+            if map.bl_idname == 'CompositorNodeMapValue':
+                map.offset = [-near]
+                map.size = [size]
+                map.use_min = True
+                map.min = [0]
+                map.use_max = True
+                map.max = [1]
+            else:
+                map.operation = 'MULTIPLY_ADD'
+                map.use_clamp = True
+                map.inputs[1].default_value = size
+                map.inputs[2].default_value = -near * size
 
-            links.new(render_layers.outputs['Depth'], map.inputs[0])
-            links.new(map.outputs[0], depth_file_output.inputs[0])
+            links.new(depth, map.inputs[0])
+            links.new(map.outputs[0], depth_input)
 
     if renderProp.bool_normal:
-        # Create normal output nodes
-        scale_node = nodes.new(type="CompositorNodeMixRGB")
-        scale_node.blend_type = 'MULTIPLY'
-        # scale_node.use_alpha = True
-        scale_node.inputs[2].default_value = (0.5, 0.5, 0.5, 1)
-        links.new(render_layers.outputs['Normal'], scale_node.inputs[1])
+        # Create normal output nodes: normal * 0.5 + 0.5
+        normal_file_output, normal_input = _new_file_output(
+            nodes, 'Normal Output', imgDir, imgName, "_normal", 'RGBA', format)
+        normal_file_output.format.color_depth = color_depth
+        normal = _pass_output(render_layers, 'Normal')
 
-        bias_node = nodes.new(type="CompositorNodeMixRGB")
-        bias_node.blend_type = 'ADD'
-        # bias_node.use_alpha = True
-        bias_node.inputs[2].default_value = (0.5, 0.5, 0.5, 0)
-        links.new(scale_node.outputs[0], bias_node.inputs[1])
+        scale_node = _new_node(nodes, 'CompositorNodeMixRGB',
+                               'ShaderNodeVectorMath')
+        if scale_node.bl_idname == 'CompositorNodeMixRGB':
+            scale_node.blend_type = 'MULTIPLY'
+            scale_node.inputs[2].default_value = (0.5, 0.5, 0.5, 1)
+            links.new(normal, scale_node.inputs[1])
 
-        normal_file_output = nodes.new(type="CompositorNodeOutputFile")
-        normal_file_output.label = 'Normal Output'
-        normal_file_output.base_path = ''
-        normal_file_output.file_slots[0].use_node_format = True
-        normal_file_output.format.file_format = format
-        links.new(bias_node.outputs[0], normal_file_output.inputs[0])
+            bias_node = nodes.new(type="CompositorNodeMixRGB")
+            bias_node.blend_type = 'ADD'
+            bias_node.inputs[2].default_value = (0.5, 0.5, 0.5, 0)
+            links.new(scale_node.outputs[0], bias_node.inputs[1])
+            links.new(bias_node.outputs[0], normal_input)
+        else:
+            scale_node.operation = 'MULTIPLY_ADD'
+            scale_node.inputs[1].default_value = (0.5, 0.5, 0.5)
+            scale_node.inputs[2].default_value = (0.5, 0.5, 0.5)
+            links.new(normal, scale_node.inputs[0])
+            links.new(scale_node.outputs[0], normal_input)
 
     if renderProp.bool_albedo:
         # Create albedo output nodes
-        alpha_albedo = nodes.new(type="CompositorNodeSetAlpha")
-        links.new(render_layers.outputs['DiffCol'],
-                  alpha_albedo.inputs['Image'])
-        links.new(render_layers.outputs['Alpha'], alpha_albedo.inputs['Alpha'])
-
-        albedo_file_output = nodes.new(type="CompositorNodeOutputFile")
-        albedo_file_output.label = 'Albedo Output'
-        albedo_file_output.base_path = ''
-        albedo_file_output.file_slots[0].use_node_format = True
-        albedo_file_output.format.file_format = format
+        albedo_file_output, albedo_input = _new_file_output(
+            nodes, 'Albedo Output', imgDir, imgName, "_albedo", 'RGBA', format)
         albedo_file_output.format.color_mode = 'RGBA'
         albedo_file_output.format.color_depth = color_depth
-        links.new(alpha_albedo.outputs['Image'], albedo_file_output.inputs[0])
+
+        alpha_albedo = nodes.new(type="CompositorNodeSetAlpha")
+        links.new(_pass_output(render_layers, 'DiffCol', 'Diffuse Color'),
+                  alpha_albedo.inputs['Image'])
+        links.new(_pass_output(render_layers, 'Alpha'),
+                  alpha_albedo.inputs['Alpha'])
+        links.new(alpha_albedo.outputs['Image'], albedo_input)
 
     if renderProp.bool_id:
         # Create id map output nodes
-        id_file_output = nodes.new(type="CompositorNodeOutputFile")
-        id_file_output.label = 'ID Output'
-        id_file_output.base_path = ''
-        id_file_output.file_slots[0].use_node_format = True
-        id_file_output.format.file_format = format
+        id_file_output, id_input = _new_file_output(
+            nodes, 'ID Output', imgDir, imgName, "_id", 'FLOAT', format)
         id_file_output.format.color_depth = color_depth
+        object_index = _pass_output(render_layers, 'IndexOB', 'Object Index')
 
         if format == 'OPEN_EXR':
-            links.new(
-                render_layers.outputs['IndexOB'], id_file_output.inputs[0])
+            links.new(object_index, id_input)
         else:
             id_file_output.format.color_mode = 'BW'
 
-            divide_node = nodes.new(type='CompositorNodeMath')
+            divide_node = _new_node(nodes, 'CompositorNodeMath', 'ShaderNodeMath')
             divide_node.operation = 'DIVIDE'
             divide_node.use_clamp = False
             divide_node.inputs[1].default_value = 2 ** int(color_depth)
 
-            links.new(render_layers.outputs['IndexOB'], divide_node.inputs[0])
-            links.new(divide_node.outputs[0], id_file_output.inputs[0])
+            links.new(object_index, divide_node.inputs[0])
+            links.new(divide_node.outputs[0], id_input)
 
-    # Get and define the respective render file paths
-    fp = os.path.join(imgDir, imgName)
-    render_file_path = fp
-
+    # Beauty render path
     if renderProp.bool_beauty:
-        scene.render.filepath = render_file_path
-    if renderProp.bool_depth:
-        depth_file_output.file_slots[0].path = render_file_path + "_depth"
-    if renderProp.bool_normal:
-        normal_file_output.file_slots[0].path = render_file_path + "_normal"
-    if renderProp.bool_albedo:
-        albedo_file_output.file_slots[0].path = render_file_path + "_albedo"
-    if renderProp.bool_id:
-        id_file_output.file_slots[0].path = render_file_path + "_id"
+        scene.render.filepath = os.path.join(imgDir, imgName)
 
-    bpy.ops.render.render(write_still=True)  # render still
+    bpy.ops.render.render(write_still=renderProp.bool_beauty)  # render still
 
     # For debugging the workflow
     # bpy.ops.wm.save_as_mainfile(filepath='debug.blend')

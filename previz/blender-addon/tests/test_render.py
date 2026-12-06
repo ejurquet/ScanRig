@@ -1,0 +1,188 @@
+"""
+End-to-end test of the ScanRig add-on, run inside Blender (no UI).
+
+It builds a ScanRig scene with a test object at the origin, renders it with
+every pass enabled, then checks the rendered images and the camera exports.
+
+Usage (see run_tests.sh):
+    blender -b --factory-startup --python-exit-code 1 --python tests/test_render.py -- <shape> <mode> [output_dir]
+
+    shape : S (spinning arc), I (icosahedron) or U (UV sphere)
+    mode  : A (ambiant), P (photometry) or AP (both); only used by the S shape
+"""
+
+import os
+import sys
+import json
+import tempfile
+
+import bpy
+import numpy as np
+
+ADDON_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ADDON_DIR)
+import scanRigAddon  # noqa: E402
+
+PASSES = ['albedo', 'depth', 'normal', 'id']
+OBJECT_PASS_INDEX = 128
+ROT_ANGLE = 180
+STEP_DIVIDER = 2
+NB_FLASHES = 6
+
+
+# ---------- Helpers ----------#
+def check(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
+def load_pixels(path):
+    img = bpy.data.images.load(path)
+    w, h = img.size
+    px = np.array(img.pixels[:]).reshape(h, w, 4)
+    bpy.data.images.remove(img)
+    return px
+
+
+def parse_args():
+    args = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
+    shape = args[0] if len(args) > 0 else 'S'
+    mode = args[1] if len(args) > 1 else 'AP'
+    out = args[2] if len(args) > 2 else tempfile.mkdtemp(prefix=f'scanrig_{shape}_{mode}_')
+    return shape, mode, out
+
+
+# ---------- Scene ----------#
+def build_and_render(shape, mode, out):
+    scanRigAddon.register()
+
+    bpy.ops.object.scanrig_clean()
+    bpy.ops.object.scanrig_settings()
+
+    scene = bpy.context.scene
+    scene.cycles.device = 'CPU'
+    scene.cycles.samples = 4
+    scene.render.resolution_percentage = 5
+
+    prop = scene.RenderPropertyGroup
+    prop.domeShape = shape
+    bpy.ops.object.scanrig_setup(nbCamera=2, nbSegment=4, nbRing=3)
+
+    bpy.ops.mesh.primitive_monkey_add(size=0.25)
+    bpy.context.object.pass_index = OBJECT_PASS_INDEX
+
+    prop.rotAngle = ROT_ANGLE
+    prop.stepDividerPhotometry = STEP_DIVIDER
+    prop.renderMode = mode
+
+    # The add-on writes next to the saved .blend file
+    bpy.ops.wm.save_as_mainfile(filepath=os.path.join(out, 'test.blend'))
+    bpy.ops.object.scanrig_render()
+
+    return scene, os.path.join(out, prop.exportFolder)
+
+
+def expected_counts(shape, mode, nb_cam):
+    """ Return (number of images, number of distinct poses). """
+    if shape != 'S':
+        return nb_cam, nb_cam
+    ambiant_steps = 360 // ROT_ANGLE
+    photo_steps = 360 // (ROT_ANGLE * STEP_DIVIDER)
+    images = poses = 0
+    if 'A' in mode:
+        images += nb_cam * ambiant_steps
+        poses = nb_cam * ambiant_steps
+    if 'P' in mode:
+        images += nb_cam * photo_steps * NB_FLASHES
+        poses = max(poses, nb_cam * photo_steps)
+    return images, poses
+
+
+# ---------- Checks ----------#
+def check_images(img_dir, cameras):
+    for img in cameras['images']:
+        check(img['image'] is not None, f"Missing beauty image for {img}")
+        beauty = load_pixels(os.path.join(img_dir, img['image']))
+        check(beauty[..., :3].max() > 0.1, f"{img['image']}: beauty image is black")
+        check(beauty[0, 0, :3].max() < 0.02, f"{img['image']}: background is not black")
+
+        check(sorted(img['passes']) == sorted(PASSES),
+              f"{img['image']}: passes {sorted(img['passes'])} instead of {PASSES}")
+        for p, f in img['passes'].items():
+            px = load_pixels(os.path.join(img_dir, f))
+            check(len(np.unique(px[..., 0].round(3))) > 1, f"{f}: pass image is uniform")
+
+        id_px = load_pixels(os.path.join(img_dir, img['passes']['id']))
+        check(abs(id_px[..., 0].max() - OBJECT_PASS_INDEX / 256) < 0.01,
+              f"{img['passes']['id']}: object index not encoded as {OBJECT_PASS_INDEX}/256")
+
+        depth_px = load_pixels(os.path.join(img_dir, img['passes']['depth']))
+        check(len(np.unique(depth_px[..., 0].round(3))) > 10,
+              f"{img['passes']['depth']}: depth map has almost no gray levels")
+
+
+def check_generic_json(cameras):
+    for img in cameras['images']:
+        intr = cameras['intrinsics'][img['intrinsics_id']]
+        rot = np.array(img['rotation'])
+        check(np.allclose(rot @ rot.T, np.eye(3), atol=1e-5), "rotation is not orthonormal")
+
+        # The test object is at the origin: it must be in front of the camera
+        # (OpenGL: -Z) and project close to the image centre.
+        p = np.array(img['view_matrix']) @ np.array([0, 0, 0, 1])
+        check(p[2] < 0, f"{img['image']}: origin behind the camera")
+        u = intr['cx'] + intr['fx'] * p[0] / -p[2]
+        v = intr['cy'] - intr['fy'] * p[1] / -p[2]
+        check(abs(u - intr['cx']) < 1 and abs(v - intr['cy']) < 1,
+              f"{img['image']}: origin projects to ({u:.1f}, {v:.1f}) instead of the centre")
+
+
+def check_sfm(sfm, nb_images, nb_poses):
+    check(len(sfm['views']) == nb_images, f"{len(sfm['views'])} sfm views instead of {nb_images}")
+    check(len(sfm['poses']) == nb_poses, f"{len(sfm['poses'])} sfm poses instead of {nb_poses}")
+
+    intrinsics = {i['intrinsicId']: i for i in sfm['intrinsics']}
+    poses = {p['poseId']: p['pose']['transform'] for p in sfm['poses']}
+    for view in sfm['views']:
+        check(os.path.isfile(view['path']), f"sfm view path does not exist: {view['path']}")
+        intr = intrinsics[view['intrinsicId']]
+        pose = poses[view['poseId']]
+
+        # Computer vision convention: x_cam = R_c2w^T (X - C), camera looks along +Z
+        r_c2w = np.array([float(x) for x in pose['rotation']]).reshape(3, 3)
+        c = np.array([float(x) for x in pose['center']])
+        x_cam = r_c2w.T @ (np.zeros(3) - c)
+        check(x_cam[2] > 0, f"{view['path']}: origin behind the camera (sfm)")
+        f = float(intr['pxFocalLength'])
+        cx, cy = (float(x) for x in intr['principalPoint'])
+        u, v = cx + f * x_cam[0] / x_cam[2], cy + f * x_cam[1] / x_cam[2]
+        check(abs(u - cx) < 1 and abs(v - cy) < 1,
+              f"{view['path']}: origin projects to ({u:.1f}, {v:.1f}) instead of the centre (sfm)")
+
+
+# ---------- Main ----------#
+def main():
+    shape, mode, out = parse_args()
+    os.makedirs(out, exist_ok=True)
+    print(f"---------- ScanRig test: shape={shape} mode={mode} output={out} ----------")
+
+    scene, img_dir = build_and_render(shape, mode, out)
+
+    with open(os.path.join(img_dir, 'cameras.json')) as f:
+        cameras = json.load(f)
+    with open(os.path.join(img_dir, 'cameras.sfm')) as f:
+        sfm = json.load(f)
+
+    nb_images, nb_poses = expected_counts(shape, mode, scene.RenderPropertyGroup.nbCam)
+    check(len(cameras['images']) == nb_images,
+          f"{len(cameras['images'])} images in cameras.json instead of {nb_images}")
+    check('depth_map' in cameras, "depth range missing from cameras.json")
+
+    check_images(img_dir, cameras)
+    check_generic_json(cameras)
+    check_sfm(sfm, nb_images, nb_poses)
+
+    print(f"---------- PASSED: shape={shape} mode={mode} ({nb_images} images, {nb_poses} poses) ----------")
+
+
+main()

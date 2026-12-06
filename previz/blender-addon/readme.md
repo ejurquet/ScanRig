@@ -8,10 +8,11 @@
 - [How to install](#how-to-install)
 - [How to use](#how-to-use)
   - [Example](#example)
+- [Tests](#tests)
 
 ## Prerequisites
 
-- You must have a version of Blender 2.8+.
+- You must have a version of Blender 2.8+ (tested up to Blender 5.3).
 - You must have the archive *scanRigAddon.zip* somewhere on your hard drive.
 
 ## How to install
@@ -44,6 +45,8 @@ There are several buttons you can play with.
         - The ***Render Management*** options:
           - **Render mode:** Here, you can choose if you want to render only with Ambiant lights, only with Flash lights (photometry) or with both.
           - Several tick boxes corresponding to the different types of image maps you want to render (*Albedo*, *Depth*, *Normal*, *Id* or *Basic* maps).
+          - **Export cameras JSON:** Write *cameras.json* in the export folder: intrinsics (focal length, sensor size, principal point) and pose (centre, rotation, view matrix) of every rendered image, in OpenGL conventions. The `conventions` block at the top of the file describes every field.
+          - **Export Meshroom SfM:** Write *cameras.sfm* in the export folder: an AliceVision SfMData file with the known (locked) intrinsics and poses, to be used in Meshroom. Needs the *Beauty* render.
           - **Start Render:** Start the rendering process. Please, make sure to open the console (on Windows, you can do it inside *Window/Toggle System Console* - on Linux/OSX, it is better to launch Blender directly with the terminal). When a camera will have completed its task, you will have to tell if you want to continue the process or not (with the console).
 
 :construction: Before launching the render, you **have to save** the Blender file. If you do not, the script will crash because it needs the project to be saved somewhere to create a folder *img* next to it for saving the renders.
@@ -60,3 +63,13 @@ Result:
 - Cameras will take 24 ambiant lights pictures (one on each **15**° of the revolution).
 - Cameras will take 6x8 photometry lights pictures (six (X, -X, Y, -Y, Z, -Z) on each **3**x**15**° of the revolution).
 - Cameras will each time take a picture of the **Depth** map and a picture of the **Basic** map.
+
+## Tests
+
+End-to-end tests render a small scene for each dome shape (spinning arc in ambiant & photometry, icosahedron, UV sphere) and check the rendered images (beauty, albedo, depth, normal, id) and the camera exports (`cameras.json`, `cameras.sfm`).
+
+```
+tests/run_tests.sh
+```
+
+Blender is looked for in `/Applications/Blender.app`, then in the `PATH`. Another executable can be given with the `BLENDER` environment variable. It takes a few seconds; the outputs and logs are written in a temporary folder printed at the start.

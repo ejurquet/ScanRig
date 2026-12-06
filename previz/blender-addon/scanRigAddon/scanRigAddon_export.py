@@ -1,0 +1,311 @@
+import os
+import re
+import json
+import bpy
+from mathutils import Matrix
+
+"""
+Camera data export functions.
+
+During a render, every rendered image is registered in a CameraExporter. At the
+end of the render, the exporter writes:
+    - cameras.json : generic JSON (OpenGL conventions), usable outside of Blender.
+    - cameras.sfm  : AliceVision / Meshroom SfMData file with known intrinsics and poses.
+
+Coordinate systems:
+    - Blender world      : right-handed, Z up.
+    - Blender camera     : looks along -Z, Y up, X right (same as the OpenGL camera).
+    - OpenGL world       : right-handed, Y up  -> (x, y, z)_gl = (x, z, -y)_blender.
+    - AliceVision camera : looks along +Z, Y down, X right (computer vision convention).
+"""
+
+# Blender world (Z up) -> OpenGL world (Y up)
+BLENDER_TO_GL_WORLD = Matrix(((1, 0, 0),
+                              (0, 0, 1),
+                              (0, -1, 0)))
+
+# Blender/OpenGL camera axes -> computer vision camera axes (flip Y and Z)
+GL_TO_CV_CAMERA = Matrix(((1, 0, 0),
+                          (0, -1, 0),
+                          (0, 0, -1)))
+
+PASSES = ['albedo', 'depth', 'normal', 'id']
+
+
+# ---------- Helpers ----------#
+def _matrix_to_list(m):
+    return [[float(v) for v in row] for row in m]
+
+
+def _render_size(scene):
+    rdr = scene.render
+    scale = rdr.resolution_percentage / 100.0
+    return int(rdr.resolution_x * scale), int(rdr.resolution_y * scale)
+
+
+def compute_intrinsics(scene, cam_data):
+    """ Compute the pinhole intrinsics (in pixels) of a Blender camera.
+
+    Args:
+        scene : the scene (for the render resolution)
+        cam_data (bpy.types.Camera): the camera data
+
+    Returns:
+        dict: width, height, fx, fy, cx, cy, focal length and sensor size in mm
+    """
+
+    rdr = scene.render
+    width, height = _render_size(scene)
+    aspect_x, aspect_y = rdr.pixel_aspect_x, rdr.pixel_aspect_y
+    pixel_aspect_ratio = aspect_y / aspect_x
+
+    # Sensor size along the fitted dimension (AUTO uses the sensor width)
+    sensor_size_mm = cam_data.sensor_height if cam_data.sensor_fit == 'VERTICAL' else cam_data.sensor_width
+
+    # Which image dimension the sensor size refers to
+    sensor_fit = cam_data.sensor_fit
+    if sensor_fit == 'AUTO':
+        sensor_fit = 'HORIZONTAL' if aspect_x * width >= aspect_y * height else 'VERTICAL'
+    view_fac_in_px = width if sensor_fit == 'HORIZONTAL' else pixel_aspect_ratio * height
+
+    focal_mm = cam_data.lens
+    fx = focal_mm / sensor_size_mm * view_fac_in_px
+    fy = fx / pixel_aspect_ratio
+    cx = width / 2.0 - cam_data.shift_x * view_fac_in_px
+    cy = height / 2.0 + cam_data.shift_y * view_fac_in_px / pixel_aspect_ratio
+
+    # Physical sensor size matching the full image
+    sensor_width_mm = width * focal_mm / fx
+    sensor_height_mm = height * focal_mm / fy
+
+    return {
+        'width': width,
+        'height': height,
+        'fx': fx,
+        'fy': fy,
+        'cx': cx,
+        'cy': cy,
+        'focal_length_mm': focal_mm,
+        'sensor_width_mm': sensor_width_mm,
+        'sensor_height_mm': sensor_height_mm,
+    }
+
+
+def _find_output(img_dir, img_name, suffix=''):
+    """ Find a file written by the render ('<name><suffix>[frame].<ext>'). """
+    pattern = re.compile(re.escape(img_name + suffix) + r'\d*\.\w+$')
+    for f in sorted(os.listdir(img_dir)):
+        if pattern.match(f):
+            return f
+    return None
+
+
+# ---------- Exporter ----------#
+class CameraExporter:
+    """ Collect the camera data of every rendered image and write the export files. """
+
+    def __init__(self, img_dir, maker="ScanRig", model="Blender"):
+        self.img_dir = img_dir
+        self.maker = maker
+        self.model = model
+        self.images = []
+        self.intrinsics = {}  # camera data name -> intrinsics dict
+        self.depth_range = None  # (near, far) in meters, if a depth map is rendered
+
+    def add(self, context, cam_obj, img_name, lighting=None, turntable_deg=None):
+        """ Register an image just rendered with the given camera.
+
+        Args:
+            context : the scene context
+            cam_obj (bpy.types.Object): the camera object used for the render
+            img_name (str): the image name (without extension) given to the render
+            lighting (str): lighting description (ambiant, flash light name, ...)
+            turntable_deg (int): rotation of the rig (in degrees) for this image
+        """
+
+        context.view_layer.update()  # make sure matrix_world is up to date
+        scene = context.scene
+
+        cam_data = cam_obj.data
+        if cam_data.name not in self.intrinsics:
+            self.intrinsics[cam_data.name] = compute_intrinsics(scene, cam_data)
+
+        # Camera to world, in Blender world coordinates (scale removed)
+        loc, rot, _ = cam_obj.matrix_world.decompose()
+        rot_c2w = rot.to_matrix()
+
+        passes = {}
+        for p in PASSES:
+            f = _find_output(self.img_dir, img_name, '_' + p)
+            if f:
+                passes[p] = f
+
+        match = re.search(r'(\d+)$', cam_obj.name)
+
+        self.images.append({
+            'image': _find_output(self.img_dir, img_name),
+            'name': img_name,
+            'camera_name': cam_obj.name,
+            'camera_id': int(match.group(1)) if match else None,
+            'intrinsics_id': cam_data.name,
+            'lighting': lighting,
+            'turntable_deg': turntable_deg,
+            'passes': passes,
+            'center_blender': loc.copy(),
+            'rotation_c2w_blender': rot_c2w.copy(),
+        })
+
+    def write(self, generic_json=True, alicevision_sfm=True):
+        """ Write the export files. Returns the list of written file paths. """
+        written = []
+        if generic_json:
+            written.append(self._write_generic_json())
+        if alicevision_sfm:
+            written.append(self._write_sfm())
+        return written
+
+    # - Generic JSON (OpenGL conventions)
+    def _write_generic_json(self):
+        images = []
+        for img in self.images:
+            center_gl = BLENDER_TO_GL_WORLD @ img['center_blender']
+            rot_c2w_gl = BLENDER_TO_GL_WORLD @ img['rotation_c2w_blender']
+
+            # View matrix (world -> camera), ready to be used with OpenGL
+            view = rot_c2w_gl.to_4x4()
+            view.translation = center_gl
+            view = view.inverted()
+
+            images.append({
+                'image': img['image'],
+                'passes': img['passes'],
+                'camera_id': img['camera_id'],
+                'camera_name': img['camera_name'],
+                'intrinsics_id': img['intrinsics_id'],
+                'lighting': img['lighting'],
+                'turntable_deg': img['turntable_deg'],
+                'centre': list(center_gl),
+                'rotation': _matrix_to_list(rot_c2w_gl),
+                'view_matrix': _matrix_to_list(view),
+                'blender': {
+                    'centre': list(img['center_blender']),
+                    'rotation': _matrix_to_list(img['rotation_c2w_blender']),
+                },
+            })
+
+        data = {
+            'conventions': {
+                'world': 'OpenGL: right-handed, Y up (x_gl, y_gl, z_gl) = (x_blender, z_blender, -y_blender), meters',
+                'camera': 'OpenGL: looks along -Z, Y up, X right',
+                'rotation': 'camera-to-world 3x3 rotation, row-major (columns are the camera axes in world coordinates)',
+                'centre': 'camera centre in world coordinates',
+                'view_matrix': 'world-to-camera 4x4 matrix, row-major (transpose it for glUniformMatrix4fv without transpose flag)',
+                'intrinsics': 'pixels, origin at the top-left corner of the image',
+                'blender': 'same pose in Blender world coordinates (Z up)',
+            },
+            'intrinsics': self.intrinsics,
+            'images': images,
+        }
+
+        if self.depth_range:
+            near, far = self.depth_range
+            data['depth_map'] = {
+                'near_m': near,
+                'far_m': far,
+                'encoding': '8-bit PNG, value = (depth - near) / (far - near) clamped to [0, 1], depth in meters along the camera axis',
+            }
+
+        path = os.path.join(self.img_dir, 'cameras.json')
+        with open(path, 'w') as f:
+            json.dump(data, f, indent=4)
+        return path
+
+    # - AliceVision / Meshroom SfMData
+    def _write_sfm(self):
+        # AliceVision stores every value as a string
+        def s(v):
+            return f"{v:.10g}" if isinstance(v, float) else str(v)
+
+        intrinsic_ids = {name: str(i + 1) for i, name in enumerate(self.intrinsics)}
+
+        intrinsics = []
+        for name, intr in self.intrinsics.items():
+            intrinsics.append({
+                'intrinsicId': intrinsic_ids[name],
+                'width': s(intr['width']),
+                'height': s(intr['height']),
+                'sensorWidth': s(intr['sensor_width_mm']),
+                'sensorHeight': s(intr['sensor_height_mm']),
+                'serialNumber': f"{self.maker}_{self.model}_{name}",
+                'type': 'pinhole',
+                'initializationMode': 'calibrated',
+                'pxInitialFocalLength': s(intr['fx']),
+                'pxFocalLength': s(intr['fx']),
+                'principalPoint': [s(intr['cx']), s(intr['cy'])],
+                'distortionParams': [],
+                'locked': '1',
+            })
+
+        views = []
+        poses = []
+        pose_ids = {}  # identical poses (e.g. same position, different lights) share one poseId
+        for i, img in enumerate(self.images):
+            if img['image'] is None:
+                continue  # no beauty image for this render
+
+            center = img['center_blender']
+            rot_c2w_cv = img['rotation_c2w_blender'] @ GL_TO_CV_CAMERA
+
+            pose_key = tuple(round(v, 6) for v in list(center) + [x for row in rot_c2w_cv for x in row])
+            if pose_key not in pose_ids:
+                pose_id = str(len(pose_ids) + 1)
+                pose_ids[pose_key] = pose_id
+                # AliceVision saves the world-to-camera rotation R column-major,
+                # which is the camera-to-world rotation written row-major.
+                poses.append({
+                    'poseId': pose_id,
+                    'pose': {
+                        'transform': {
+                            'rotation': [s(x) for row in rot_c2w_cv for x in row],
+                            'center': [s(v) for v in center],
+                        },
+                        'locked': '1',
+                    },
+                })
+
+            intr = self.intrinsics[img['intrinsics_id']]
+            focal_35mm = intr['focal_length_mm'] * 36.0 / intr['sensor_width_mm']
+            view_id = str(i + 1)
+            views.append({
+                'viewId': view_id,
+                'poseId': pose_ids[pose_key],
+                'frameId': view_id,
+                'intrinsicId': intrinsic_ids[img['intrinsics_id']],
+                'path': os.path.join(self.img_dir, img['image']),
+                'width': s(intr['width']),
+                'height': s(intr['height']),
+                'metadata': {
+                    'Make': self.maker,
+                    'Model': self.model,
+                    'Exif:FocalLength': s(intr['focal_length_mm']),
+                    'Exif:FocalLengthIn35mmFilm': s(focal_35mm),
+                    'AliceVision:SensorWidth': s(intr['sensor_width_mm']),
+                    'ScanRig:Camera': img['camera_name'],
+                    'ScanRig:Lighting': str(img['lighting']),
+                    'ScanRig:TurntableDeg': str(img['turntable_deg']),
+                },
+            })
+
+        data = {
+            'version': ['1', '0', '0'],
+            'featuresFolders': [],
+            'matchesFolders': [],
+            'views': views,
+            'intrinsics': intrinsics,
+            'poses': poses,
+        }
+
+        path = os.path.join(self.img_dir, 'cameras.sfm')
+        with open(path, 'w') as f:
+            json.dump(data, f, indent=4)
+        return path

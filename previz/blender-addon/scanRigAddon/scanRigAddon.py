@@ -9,6 +9,8 @@ from scanRigAddon import scanRigAddon_uvCreation
 from scanRigAddon import scanRigAddon_sphereCreation
 # Render functions import
 from scanRigAddon import scanRigAddon_render
+# Camera data export import
+from scanRigAddon import scanRigAddon_export
 
 
 # ---------- Class ----------#
@@ -61,6 +63,10 @@ class ScanRigPanel(bpy.types.Panel):
             row.prop(context.scene.RenderPropertyGroup, "bool_albedo")
             row = pan_col3.row()
             row.prop(context.scene.RenderPropertyGroup, "bool_depth")
+            if context.scene.RenderPropertyGroup.bool_depth:
+                row = pan_col3.row()
+                row.prop(context.scene.RenderPropertyGroup, "depthNear")
+                row.prop(context.scene.RenderPropertyGroup, "depthFar")
             row = pan_col3.row()
             row.prop(context.scene.RenderPropertyGroup, "bool_normal")
             row = pan_col3.row()
@@ -69,6 +75,10 @@ class ScanRigPanel(bpy.types.Panel):
             row.prop(context.scene.RenderPropertyGroup, "bool_beauty")
             row = pan_col3.row()
             row.prop(context.scene.RenderPropertyGroup, "exportFolder")
+            row = pan_col3.row()
+            row.prop(context.scene.RenderPropertyGroup, "bool_export_json")
+            row = pan_col3.row()
+            row.prop(context.scene.RenderPropertyGroup, "bool_export_sfm")
             row = pan_col3.row()
             row.operator('object.scanrig_render')
         else:
@@ -133,8 +143,15 @@ class SettingsOperator(bpy.types.Operator):
             rdr.tile_y = self.tileSize
 
         # World settings
-        context.scene.world.use_nodes = False
-        context.scene.world.color = (0, 0, 0)
+        world = context.scene.world
+        world.color = (0, 0, 0)
+        if bpy.app.version < (5, 0, 0):
+            world.use_nodes = False
+        elif world.node_tree is not None:
+            # Blender 5.0+: worlds always use nodes, make the background black
+            for node in world.node_tree.nodes:
+                if node.bl_idname == 'ShaderNodeBackground':
+                    node.inputs['Color'].default_value = (0, 0, 0, 1)
 
         return {'FINISHED'}
 
@@ -353,6 +370,12 @@ class RenderPropertyGroup(bpy.types.PropertyGroup):
     bool_depth: bpy.props.BoolProperty(name="Depth",
                                        description="Render depth map",
                                        default=True)
+    depthNear: bpy.props.FloatProperty(name="Near",
+                                       description="Depth (in meters) mapped to black in the depth map",
+                                       default=0.2, min=0, max=100, unit='LENGTH')
+    depthFar: bpy.props.FloatProperty(name="Far",
+                                      description="Depth (in meters) mapped to white in the depth map",
+                                      default=1.0, min=0.001, max=100, unit='LENGTH')
     bool_normal: bpy.props.BoolProperty(name="Normal",
                                         description="Render normal map",
                                         default=True)
@@ -362,6 +385,14 @@ class RenderPropertyGroup(bpy.types.PropertyGroup):
     bool_beauty: bpy.props.BoolProperty(name="Beauty",
                                         description="Beauty render",
                                         default=True)
+
+    # Camera data export management
+    bool_export_json: bpy.props.BoolProperty(name="Export cameras JSON",
+                                             description="Write cameras.json (intrinsics and poses, OpenGL conventions) in the export folder",
+                                             default=True)
+    bool_export_sfm: bpy.props.BoolProperty(name="Export Meshroom SfM",
+                                            description="Write cameras.sfm (AliceVision SfMData with known intrinsics and poses) in the export folder. Needs the Beauty render",
+                                            default=True)
 
     # Dome shape management
     domeShape: bpy.props.EnumProperty(name='Camera Dome Shape', description='Choose the shape of the camera dome',
@@ -413,6 +444,11 @@ class RenderOperator(bpy.types.Operator):
                                context.scene.objects['FlashLeft'], context.scene.objects['FlashRight'],
                                context.scene.objects['FlashTop'], context.scene.objects['FlashBottom']]
 
+        renderProp = context.scene.RenderPropertyGroup
+        exporter = scanRigAddon_export.CameraExporter(imgDir)
+        if renderProp.bool_depth:
+            exporter.depth_range = (renderProp.depthNear, renderProp.depthFar)
+
         print("---------- Rendering start ----------")
 
         # ----------- PRE-RENDER -----------#
@@ -442,8 +478,11 @@ class RenderOperator(bpy.types.Operator):
                         origin.rotation_euler[2] = math.radians(
                             step * rotAngle)  # Rotate the origin on each step of the process
 
-                        scanRigAddon_render.render(context, imgDir,
-                                                   f"{cam.name}_{int(math.degrees(origin.rotation_euler[2]))}_ambiant")
+                        angle = int(round(math.degrees(origin.rotation_euler[2])))
+                        imgName = f"{cam.name}_{angle}_ambiant"
+                        scanRigAddon_render.render(context, imgDir, imgName)
+                        exporter.add(context, cam, imgName,
+                                     lighting='ambiant', turntable_deg=angle)
 
                     for light in ledLightsObjs:
                         light.data.energy = 0
@@ -457,8 +496,11 @@ class RenderOperator(bpy.types.Operator):
                         for light in flashLightsObjs:
                             light.data.energy = 100
 
-                            scanRigAddon_render.render(context, imgDir,
-                                                       f"{cam.name}_{int(math.degrees(origin.rotation_euler[2]))}_{light.name}")
+                            angle = int(round(math.degrees(origin.rotation_euler[2])))
+                            imgName = f"{cam.name}_{angle}_{light.name}"
+                            scanRigAddon_render.render(context, imgDir, imgName)
+                            exporter.add(context, cam, imgName,
+                                         lighting=light.name, turntable_deg=angle)
 
                             light.data.energy = 0
 
@@ -470,9 +512,19 @@ class RenderOperator(bpy.types.Operator):
                 context.scene.camera = cam
 
                 scanRigAddon_render.render(context, imgDir, f"{cam.name}")
+                exporter.add(context, cam, f"{cam.name}", lighting='ambiant')
 
             for light in ledLightsObjs:
                 light.data.energy = 0
+
+        # ----------- CAMERA DATA EXPORT -----------#
+        if renderProp.bool_export_sfm and not renderProp.bool_beauty:
+            self.report({'WARNING'},
+                        "Meshroom SfM export skipped: it needs the Beauty render")
+        written = exporter.write(generic_json=renderProp.bool_export_json,
+                                 alicevision_sfm=renderProp.bool_export_sfm and renderProp.bool_beauty)
+        for path in written:
+            print(f"Camera data exported to {path}")
 
         return {'FINISHED'}
 
