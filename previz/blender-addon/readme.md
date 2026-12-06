@@ -43,7 +43,7 @@ There are several buttons you can play with.
           - **Rotation Angle:** Angle (in degrees) separating the take of two consecutive pictures.
           - **Photometry Step Divider:** If 1, photometry will be done on each rotation step. If 2, it will be done one step out of 2, etc.
         - The ***Render Management*** options:
-          - **Render mode:** Here, you can choose if you want to render only with Ambiant lights, only with Flash lights (photometry) or with both.
+          - **Render mode:** Here, you can choose if you want to render only with Ambient lights, only with Flash lights (photometry) or with both.
           - Several tick boxes corresponding to the different types of image maps you want to render (*Albedo*, *Depth*, *Normal*, *Id* or *Basic* maps).
           - **Export cameras JSON:** Write *cameras.json* in the export folder: intrinsics (focal length, sensor size, principal point) and pose (centre, rotation, view matrix) of every rendered image, in OpenGL conventions. The `conventions` block at the top of the file describes every field.
           - **Export Meshroom SfM:** Write *cameras.sfm* in the export folder: an AliceVision SfMData file with the known (locked) intrinsics and poses, to be used in Meshroom. Needs the *Beauty* render.
@@ -55,12 +55,12 @@ There are several buttons you can play with.
 
 - Rotation Angle = 15
 - Photometry Step Divider = 3
-- Render mode = Ambiant & Photometry
+- Render mode = Ambient & Photometry
 - Tickboxes: Depth & Basic
 
 Result:
 
-- Cameras will take 24 ambiant lights pictures (one on each **15**° of the revolution).
+- Cameras will take 24 ambient lights pictures (one on each **15**° of the revolution).
 - Cameras will take 6x8 photometry lights pictures (six (X, -X, Y, -Y, Z, -Z) on each **3**x**15**° of the revolution).
 - Cameras will each time take a picture of the **Depth** map and a picture of the **Basic** map.
 
