@@ -52,6 +52,10 @@ There are several buttons you can play with.
         - The ***Render Management*** options:
           - **Render mode:** Here, you can choose if you want to render only with Ambient lights, only with Flash lights (photometry) or with both.
           - Several tick boxes corresponding to the different types of image maps you want to render (*Albedo*, *Depth*, *Normal*, *Id* or *Basic* maps).
+          - **Format:** *PNG* (8 or 16 bit) or *OpenEXR*. The data maps (depth, normal, id) are saved with raw values (no view transform), the albedo in plain sRGB.
+              - *PNG*: depth remapped between **Near** and **Far**, normals remapped to [0, 1], id stored as the object pass index.
+              - *OpenEXR*: float images, metric depth, normals in [-1, 1], raw object pass index. Needed for the ViSP depth.
+            The encoding of every map is described in the `pass_encoding` block of *cameras.json*.
           - **Export cameras JSON:** Write *cameras.json* in the export folder: intrinsics (focal length, sensor size, principal point) and pose (centre, rotation, view matrix) of every rendered image, in OpenGL conventions. The `conventions` block at the top of the file describes every field.
           - **Export Meshroom SfM:** Write *cameras.sfm* in the export folder: an AliceVision SfMData file with the known (locked) intrinsics and poses, to be used in Meshroom. Needs the *Beauty* render.
           - **Export ViSP poses:** Write a *visp* folder in the export folder, in the format of the [ViSP Blender tutorial](https://visp-doc.inria.fr/doxygen/visp-3.2.0/tutorial-tracking-mb-generic-rgbd-Blender.html): *camera.xml* (camera parameters) and *camera_poses/Camera_NNN.txt* (pose of the chosen **Object** in the camera frame, cMo, one 4x4 matrix per image). If no object is chosen, the world origin is used. The image of each pose file is given by the `visp_pose` field of *cameras.json*.

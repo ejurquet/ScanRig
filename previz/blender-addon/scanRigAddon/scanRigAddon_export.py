@@ -112,9 +112,35 @@ class CameraExporter:
         self.model = model
         self.images = []
         self.intrinsics = {}  # camera data name -> intrinsics dict
-        self.depth_range = None  # (near, far) in meters, if a depth map is rendered
+        self.pass_encoding = None  # how each image type is encoded, see set_output_format
         self.visp_object = None  # object whose pose is exported for ViSP (None = world origin)
         self.visp = False
+
+    def set_output_format(self, file_format, png_bits, depth_near, depth_far):
+        """ Describe how the rendered images are encoded (written in cameras.json). """
+
+        if file_format == 'OPEN_EXR':
+            self.pass_encoding = {
+                'format': 'OpenEXR',
+                'beauty': 'half float RGBA, scene linear',
+                'albedo': 'half float RGBA, scene linear (diffuse color pass)',
+                'depth': 'float, depth in meters along the camera axis',
+                'normal': 'float RGB, world space normal (Blender world, Z up) in [-1, 1]',
+                'id': 'float, object pass index',
+            }
+        else:
+            bits = int(png_bits)
+            self.pass_encoding = {
+                'format': f'PNG {bits} bit',
+                'beauty': 'RGBA, sRGB with the scene view transform',
+                'albedo': 'RGBA, sRGB (Standard view transform, diffuse color pass)',
+                'depth': f'gray, raw values: value = (depth - near) / (far - near) clamped to [0, 1], '
+                         f'depth in meters along the camera axis',
+                'depth_near_m': depth_near,
+                'depth_far_m': depth_far,
+                'normal': 'RGB, raw values: value = normal * 0.5 + 0.5, world space normal (Blender world, Z up)',
+                'id': f'gray, raw values: integer value = object pass index (0 to {2 ** bits - 1})',
+            }
 
     def add(self, context, cam_obj, img_name, lighting=None, turntable_deg=None, frame=None):
         """ Register an image just rendered with the given camera.
@@ -226,13 +252,8 @@ class CameraExporter:
             'images': images,
         }
 
-        if self.depth_range:
-            near, far = self.depth_range
-            data['depth_map'] = {
-                'near_m': near,
-                'far_m': far,
-                'encoding': '8-bit PNG, value = (depth - near) / (far - near) clamped to [0, 1], depth in meters along the camera axis',
-            }
+        if self.pass_encoding:
+            data['pass_encoding'] = self.pass_encoding
 
         path = os.path.join(self.img_dir, 'cameras.json')
         with open(path, 'w') as f:

@@ -73,6 +73,45 @@ def _new_file_output(nodes, label, img_dir, img_name, suffix, socket_type, file_
     return node, node.inputs[0]
 
 
+def _remap_normal(nodes, links, normal, output):
+    """ Link normal * 0.5 + 0.5 (from [-1, 1] to [0, 1]) to the output socket. """
+
+    scale_node = _new_node(nodes, 'CompositorNodeMixRGB', 'ShaderNodeVectorMath')
+    if scale_node.bl_idname == 'CompositorNodeMixRGB':  # Blender < 5.0
+        scale_node.blend_type = 'MULTIPLY'
+        scale_node.inputs[2].default_value = (0.5, 0.5, 0.5, 1)
+        links.new(normal, scale_node.inputs[1])
+
+        bias_node = nodes.new(type="CompositorNodeMixRGB")
+        bias_node.blend_type = 'ADD'
+        bias_node.inputs[2].default_value = (0.5, 0.5, 0.5, 0)
+        links.new(scale_node.outputs[0], bias_node.inputs[1])
+        links.new(bias_node.outputs[0], output)
+    else:
+        scale_node.operation = 'MULTIPLY_ADD'
+        scale_node.inputs[1].default_value = (0.5, 0.5, 0.5)
+        scale_node.inputs[2].default_value = (0.5, 0.5, 0.5)
+        links.new(normal, scale_node.inputs[0])
+        links.new(scale_node.outputs[0], output)
+
+
+def _set_view_transform(image_format, view_transform):
+    """ Save with the given view transform instead of the scene one.
+
+    'Raw' keeps the values untouched (data maps: depth, normal, id),
+    'Standard' only applies the sRGB encoding (albedo colors).
+    Needs Blender 3.x+ (color management override of an output format).
+    """
+
+    if not hasattr(image_format, 'color_management'):
+        return
+    image_format.color_management = 'OVERRIDE'
+    try:
+        image_format.view_settings.view_transform = view_transform
+    except TypeError:
+        print(f"ScanRig: view transform {view_transform} not available, scene color management used")
+
+
 # ---------- Render ----------#
 def render(context, imgDir, imgName):
     """ Render the scene.
@@ -105,20 +144,27 @@ def render(context, imgDir, imgName):
     # Create input render layer node
     render_layers = nodes.new('CompositorNodeRLayers')
 
-    format = 'PNG'
-    color_depth = '8'
+    # Output format: 8/16-bit PNG, or OpenEXR (float: 32-bit for data maps, 16-bit for colors)
+    format = renderProp.outputFormat
+    if format == 'OPEN_EXR':
+        color_depth = '32'
+        color_image_depth = '16'
+    else:
+        color_depth = color_image_depth = renderProp.pngColorDepth
 
     if renderProp.bool_depth:
         # Create depth output nodes
         depth_file_output, depth_input = _new_file_output(
             nodes, 'Depth Output', imgDir, imgName, "_depth", 'FLOAT', format)
         depth_file_output.format.color_depth = color_depth
+        depth_file_output.format.color_mode = "BW"
+        _set_view_transform(depth_file_output.format, 'Raw')
         depth = _pass_output(render_layers, 'Depth')
 
         if format == 'OPEN_EXR':
+            # Metric depth along the camera axis
             links.new(depth, depth_input)
         else:
-            depth_file_output.format.color_mode = "BW"
 
             # Remap as other types can not represent the full range of depth:
             # value = (depth - near) / (far - near), clamped to [0, 1]
@@ -147,33 +193,24 @@ def render(context, imgDir, imgName):
         normal_file_output, normal_input = _new_file_output(
             nodes, 'Normal Output', imgDir, imgName, "_normal", 'RGBA', format)
         normal_file_output.format.color_depth = color_depth
+        normal_file_output.format.color_mode = 'RGB'
+        _set_view_transform(normal_file_output.format, 'Raw')
         normal = _pass_output(render_layers, 'Normal')
 
-        scale_node = _new_node(nodes, 'CompositorNodeMixRGB',
-                               'ShaderNodeVectorMath')
-        if scale_node.bl_idname == 'CompositorNodeMixRGB':
-            scale_node.blend_type = 'MULTIPLY'
-            scale_node.inputs[2].default_value = (0.5, 0.5, 0.5, 1)
-            links.new(normal, scale_node.inputs[1])
-
-            bias_node = nodes.new(type="CompositorNodeMixRGB")
-            bias_node.blend_type = 'ADD'
-            bias_node.inputs[2].default_value = (0.5, 0.5, 0.5, 0)
-            links.new(scale_node.outputs[0], bias_node.inputs[1])
-            links.new(bias_node.outputs[0], normal_input)
+        if format == 'OPEN_EXR':
+            # World space normals in [-1, 1]
+            links.new(normal, normal_input)
         else:
-            scale_node.operation = 'MULTIPLY_ADD'
-            scale_node.inputs[1].default_value = (0.5, 0.5, 0.5)
-            scale_node.inputs[2].default_value = (0.5, 0.5, 0.5)
-            links.new(normal, scale_node.inputs[0])
-            links.new(scale_node.outputs[0], normal_input)
+            _remap_normal(nodes, links, normal, normal_input)
 
     if renderProp.bool_albedo:
         # Create albedo output nodes
         albedo_file_output, albedo_input = _new_file_output(
             nodes, 'Albedo Output', imgDir, imgName, "_albedo", 'RGBA', format)
         albedo_file_output.format.color_mode = 'RGBA'
-        albedo_file_output.format.color_depth = color_depth
+        albedo_file_output.format.color_depth = color_image_depth
+        # Plain sRGB colors, without the scene look (AgX/Filmic)
+        _set_view_transform(albedo_file_output.format, 'Standard')
 
         alpha_albedo = nodes.new(type="CompositorNodeSetAlpha")
         links.new(_pass_output(render_layers, 'DiffCol', 'Diffuse Color'),
@@ -187,24 +224,31 @@ def render(context, imgDir, imgName):
         id_file_output, id_input = _new_file_output(
             nodes, 'ID Output', imgDir, imgName, "_id", 'FLOAT', format)
         id_file_output.format.color_depth = color_depth
+        id_file_output.format.color_mode = 'BW'
+        _set_view_transform(id_file_output.format, 'Raw')
         object_index = _pass_output(render_layers, 'IndexOB', 'Object Index')
 
         if format == 'OPEN_EXR':
             links.new(object_index, id_input)
         else:
-            id_file_output.format.color_mode = 'BW'
-
+            # The stored integer value is the object pass index
             divide_node = _new_node(nodes, 'CompositorNodeMath', 'ShaderNodeMath')
             divide_node.operation = 'DIVIDE'
             divide_node.use_clamp = False
-            divide_node.inputs[1].default_value = 2 ** int(color_depth)
+            divide_node.inputs[1].default_value = 2 ** int(color_depth) - 1
 
             links.new(object_index, divide_node.inputs[0])
             links.new(divide_node.outputs[0], id_input)
 
-    # Beauty render path
+    # Beauty render path and format
     if renderProp.bool_beauty:
         scene.render.filepath = os.path.join(imgDir, imgName)
+        image_settings = scene.render.image_settings
+        if hasattr(image_settings, 'media_type'):  # Blender 5.0+
+            image_settings.media_type = 'IMAGE'
+        image_settings.file_format = format
+        image_settings.color_mode = 'RGBA'
+        image_settings.color_depth = color_image_depth
 
     bpy.ops.render.render(write_still=renderProp.bool_beauty)  # render still
 

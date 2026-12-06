@@ -9,7 +9,6 @@
 - [Meshroom / AliceVision validation](#meshroom--alicevision-validation)
 - [ViSP validation](#visp-validation)
 - [Blender compatibility](#blender-compatibility)
-- [Various improvements](#various-improvements)
 
 #
 ## Done
@@ -21,6 +20,8 @@
 * ~~Configurable depth map range~~ (Near / Far in the panel).
 * ~~Generate different trajectories of cameras around the object~~: *Trajectory* dome shape (orbit, spiral, sphere, random, custom animation), `scanRigAddon_trajectoryCreation.py`.
 * ViSP export (object pose in the camera frame + camera.xml), as in the ViSP Blender tutorial.
+* ~~Output format choice~~ (PNG 8/16 bit or OpenEXR) in the UI, with the encoding of every map in `cameras.json`.
+* ~~Data maps saved with the scene color management~~: depth, normal and id are now saved with raw values, the albedo in plain sRGB.
 * End-to-end tests: `tests/run_tests.sh` (see the readme).
 
 #
@@ -30,8 +31,7 @@
     https://openimageio.readthedocs.io/en/latest/pythonbindings.html
     * Check whether the `OpenImageIO` Python module is bundled with the Blender version used.
     * There isn't yet a standard for storing EXIF data in the OpenEXR format: prefer JPEG/TIFF/PNG for EXIF.
-* If OpenImageIO is not installed, don't propose to use its format (*add export formats management in UI*).
-* The output format is hard-coded to 8-bit PNG (`format = 'PNG'` in `scanRigAddon_render.py`): add a format choice (PNG / OpenEXR) in the UI.
+* If OpenImageIO is not installed, don't propose the EXIF option in the UI.
 
 #
 ## Meshroom / AliceVision validation
@@ -44,7 +44,7 @@
 ## ViSP validation
 * Run the ViSP tracking tutorial on images rendered with the *Trajectory* shape (not tested with ViSP yet).
     * Check that `visp/camera.xml` is read by `vpXmlParserCamera`.
-    * The ViSP tutorial expects the depth as OpenEXR (`depth/Image%04d.exr`, metric depth): it needs the OpenEXR output format (see EXIF section), our PNG depth map is remapped between Near and Far.
+    * The ViSP tutorial expects the depth as OpenEXR (`depth/Image%04d.exr`, metric depth): use the OpenEXR output format.
     * The tutorial reads `images/%04d.jpg` and `camera_poses/Camera_%03d.txt`: rename / convert the renders, or adapt the reader.
 * The trajectory camera tracks the target with a Track To constraint: avoid elevations close to +/-90 degrees (the camera roll becomes unstable), the UI limits them to +/-85.
 
@@ -53,7 +53,4 @@
 * Test the add-on on Blender 3.x and 4.x (only tested on Blender 5.3).
 * Blender 6.0 will remove `Scene.compositing_node_group` and `World.use_nodes` (deprecation warnings in 5.3): update `scanRigAddon_render.py` and `SettingsOperator` when it is released.
 
-#
-## Various improvements
-* Normal and depth maps are saved with the scene color management (view transform) applied: check whether raw values are needed (`save_as_render`, or OpenEXR output).
 #

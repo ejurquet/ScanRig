@@ -5,11 +5,12 @@ It builds a ScanRig scene with a test object at the origin, renders it with
 every pass enabled, then checks the rendered images and the camera exports.
 
 Usage (see run_tests.sh):
-    blender -b --factory-startup --python-exit-code 1 --python tests/test_render.py -- <shape> <mode> [output_dir]
+    blender -b --factory-startup --python-exit-code 1 --python tests/test_render.py -- <shape> <mode> [format] [output_dir]
 
     shape : S (spinning arc), I (icosahedron), U (UV sphere) or T (trajectory)
     mode  : S shape: A (ambiant), P (photometry) or AP (both)
             T shape: ORBIT, SPIRAL, SPHERE, RANDOM or CUSTOM
+    format: PNG (8 bit, default), PNG16 or OPEN_EXR
 """
 
 import os
@@ -44,6 +45,7 @@ def check(condition, message):
 
 def load_pixels(path):
     img = bpy.data.images.load(path)
+    img.colorspace_settings.name = 'Non-Color'  # read the stored values, without conversion
     w, h = img.size
     px = np.array(img.pixels[:]).reshape(h, w, 4)
     bpy.data.images.remove(img)
@@ -54,12 +56,13 @@ def parse_args():
     args = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
     shape = args[0] if len(args) > 0 else 'S'
     mode = args[1] if len(args) > 1 else 'AP'
-    out = args[2] if len(args) > 2 else tempfile.mkdtemp(prefix=f'scanrig_{shape}_{mode}_')
-    return shape, mode, out
+    fmt = args[2] if len(args) > 2 else 'PNG'
+    out = args[3] if len(args) > 3 else tempfile.mkdtemp(prefix=f'scanrig_{shape}_{mode}_{fmt}_')
+    return shape, mode, fmt, out
 
 
 # ---------- Scene ----------#
-def build_and_render(shape, mode, out):
+def build_and_render(shape, mode, fmt, out):
     scanRigAddon.register()
 
     bpy.ops.object.scanrig_clean()
@@ -90,6 +93,8 @@ def build_and_render(shape, mode, out):
     monkey = bpy.context.object
     monkey.pass_index = OBJECT_PASS_INDEX
     prop.bool_export_visp = True
+    prop.outputFormat = 'OPEN_EXR' if fmt == 'OPEN_EXR' else 'PNG'
+    prop.pngColorDepth = '16' if fmt == 'PNG16' else '8'
     prop.vispObject = monkey
 
     prop.rotAngle = ROT_ANGLE
@@ -124,8 +129,11 @@ def expected_counts(shape, mode, nb_cam):
 
 
 # ---------- Checks ----------#
-def check_images(img_dir, cameras):
+def check_images(img_dir, cameras, fmt):
+    exr = fmt == 'OPEN_EXR'
+    max_value = 1 if exr else 2 ** (16 if fmt == 'PNG16' else 8) - 1
     for img in cameras['images']:
+        check(img['image'].endswith('.exr' if exr else '.png'), f"{img['image']}: wrong file format")
         check(img['image'] is not None, f"Missing beauty image for {img}")
         beauty = load_pixels(os.path.join(img_dir, img['image']))
         check(beauty[..., :3].max() > 0.1, f"{img['image']}: beauty image is black")
@@ -137,13 +145,33 @@ def check_images(img_dir, cameras):
             px = load_pixels(os.path.join(img_dir, f))
             check(len(np.unique(px[..., 0].round(3))) > 1, f"{f}: pass image is uniform")
 
+        # Object index: stored value = pass index
         id_px = load_pixels(os.path.join(img_dir, img['passes']['id']))
-        check(abs(id_px[..., 0].max() - OBJECT_PASS_INDEX / 256) < 0.01,
-              f"{img['passes']['id']}: object index not encoded as {OBJECT_PASS_INDEX}/256")
+        stored_id = id_px[..., 0].max() * max_value
+        check(abs(stored_id - OBJECT_PASS_INDEX) < 0.01,
+              f"{img['passes']['id']}: object index stored as {stored_id} instead of {OBJECT_PASS_INDEX}")
 
-        depth_px = load_pixels(os.path.join(img_dir, img['passes']['depth']))
-        check(len(np.unique(depth_px[..., 0].round(3))) > 10,
-              f"{img['passes']['depth']}: depth map has almost no gray levels")
+        # Depth: metric in EXR, remapped (with gray levels) in PNG
+        depth_px = load_pixels(os.path.join(img_dir, img['passes']['depth']))[..., 0]
+        if exr:
+            distance = np.linalg.norm(img['blender']['centre'])
+            check(distance - 0.3 < depth_px.min() < distance,
+                  f"{img['passes']['depth']}: nearest depth {depth_px.min():.3f} m, camera at {distance:.3f} m")
+        else:
+            check(len(np.unique(depth_px.round(3))) > 10,
+                  f"{img['passes']['depth']}: depth map has almost no gray levels")
+
+        # Normals: raw values, the background normal (0, 0, 0) is stored as 0.5 in PNG
+        normal_px = load_pixels(os.path.join(img_dir, img['passes']['normal']))[..., :3]
+        background = normal_px[0, 0]
+        if exr:
+            check(np.allclose(background, 0, atol=1e-6), f"{img['passes']['normal']}: background normal {background}")
+            check(normal_px.min() < -0.1 and normal_px.max() <= 1.001,
+                  f"{img['passes']['normal']}: normals not in [-1, 1]")
+        else:
+            check(np.allclose(background, 0.5, atol=1.0 / max_value),
+                  f"{img['passes']['normal']}: background stored as {background} instead of 0.5 "
+                  f"(color management applied to the data map?)")
 
 
 def check_generic_json(cameras):
@@ -227,11 +255,11 @@ def check_sfm(sfm, nb_images, nb_poses):
 
 # ---------- Main ----------#
 def main():
-    shape, mode, out = parse_args()
+    shape, mode, fmt, out = parse_args()
     os.makedirs(out, exist_ok=True)
-    print(f"---------- ScanRig test: shape={shape} mode={mode} output={out} ----------")
+    print(f"---------- ScanRig test: shape={shape} mode={mode} format={fmt} output={out} ----------")
 
-    scene, img_dir = build_and_render(shape, mode, out)
+    scene, img_dir = build_and_render(shape, mode, fmt, out)
 
     with open(os.path.join(img_dir, 'cameras.json')) as f:
         cameras = json.load(f)
@@ -241,16 +269,16 @@ def main():
     nb_images, nb_poses = expected_counts(shape, mode, scene.RenderPropertyGroup.nbCam)
     check(len(cameras['images']) == nb_images,
           f"{len(cameras['images'])} images in cameras.json instead of {nb_images}")
-    check('depth_map' in cameras, "depth range missing from cameras.json")
+    check('pass_encoding' in cameras, "pass encoding missing from cameras.json")
 
-    check_images(img_dir, cameras)
+    check_images(img_dir, cameras, fmt)
     check_generic_json(cameras)
     check_sfm(sfm, nb_images, nb_poses)
     check_visp(img_dir, cameras)
     if shape == 'T':
         check_trajectory(cameras, mode)
 
-    print(f"---------- PASSED: shape={shape} mode={mode} ({nb_images} images, {nb_poses} poses) ----------")
+    print(f"---------- PASSED: shape={shape} mode={mode} format={fmt} ({nb_images} images, {nb_poses} poses) ----------")
 
 
 main()

@@ -64,7 +64,7 @@ class ScanRigPanel(bpy.types.Panel):
             row.prop(context.scene.RenderPropertyGroup, "bool_albedo")
             row = pan_col3.row()
             row.prop(context.scene.RenderPropertyGroup, "bool_depth")
-            if context.scene.RenderPropertyGroup.bool_depth:
+            if context.scene.RenderPropertyGroup.bool_depth and context.scene.RenderPropertyGroup.outputFormat == 'PNG':
                 row = pan_col3.row()
                 row.prop(context.scene.RenderPropertyGroup, "depthNear")
                 row.prop(context.scene.RenderPropertyGroup, "depthFar")
@@ -74,6 +74,10 @@ class ScanRigPanel(bpy.types.Panel):
             row.prop(context.scene.RenderPropertyGroup, "bool_id")
             row = pan_col3.row()
             row.prop(context.scene.RenderPropertyGroup, "bool_beauty")
+            row = pan_col3.row()
+            row.prop(context.scene.RenderPropertyGroup, "outputFormat")
+            if context.scene.RenderPropertyGroup.outputFormat == 'PNG':
+                row.prop(context.scene.RenderPropertyGroup, "pngColorDepth", text="")
             row = pan_col3.row()
             row.prop(context.scene.RenderPropertyGroup, "exportFolder")
             row = pan_col3.row()
@@ -434,6 +438,17 @@ class RenderPropertyGroup(bpy.types.PropertyGroup):
     bool_depth: bpy.props.BoolProperty(name="Depth",
                                        description="Render depth map",
                                        default=True)
+    outputFormat: bpy.props.EnumProperty(name="Format", description="Image format of the renders",
+                                         items=[
+                                             ('PNG', 'PNG',
+                                              'PNG images. Depth is remapped between Near and Far, normals to [0, 1]'),
+                                             ('OPEN_EXR', 'OpenEXR',
+                                              'Float images: metric depth, normals in [-1, 1], raw object index')
+                                         ], default='PNG')
+    pngColorDepth: bpy.props.EnumProperty(name="PNG Bit Depth", description="Bits per channel of the PNG images",
+                                          items=[('8', '8 bit', '8 bits per channel'),
+                                                 ('16', '16 bit', '16 bits per channel')],
+                                          default='8')
     depthNear: bpy.props.FloatProperty(name="Near",
                                        description="Depth (in meters) mapped to black in the depth map",
                                        default=0.2, min=0, max=100, unit='LENGTH')
@@ -518,8 +533,8 @@ class RenderOperator(bpy.types.Operator):
         renderProp = context.scene.RenderPropertyGroup
         exporter = scanRigAddon_export.CameraExporter(imgDir)
         exporter.visp_object = renderProp.vispObject
-        if renderProp.bool_depth:
-            exporter.depth_range = (renderProp.depthNear, renderProp.depthFar)
+        exporter.set_output_format(renderProp.outputFormat, renderProp.pngColorDepth,
+                                   renderProp.depthNear, renderProp.depthFar)
 
         print("---------- Rendering start ----------")
 
