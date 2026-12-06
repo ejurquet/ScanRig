@@ -240,6 +240,15 @@ def render(context, imgDir, imgName):
             links.new(object_index, divide_node.inputs[0])
             links.new(divide_node.outputs[0], id_input)
 
+    if renderProp.bool_export_visp:
+        # Metric depth for ViSP: 3-channel float OpenEXR, whatever the chosen format
+        visp_depth_output, visp_depth_input = _new_file_output(
+            nodes, 'ViSP Depth Output', imgDir, imgName, "_vispdepth", 'FLOAT', 'OPEN_EXR')
+        visp_depth_output.format.color_mode = 'RGB'
+        visp_depth_output.format.color_depth = '32'
+        _set_view_transform(visp_depth_output.format, 'Raw')
+        links.new(_pass_output(render_layers, 'Depth'), visp_depth_input)
+
     # Beauty render path and format
     if renderProp.bool_beauty:
         scene.render.filepath = os.path.join(imgDir, imgName)

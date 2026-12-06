@@ -482,7 +482,7 @@ class RenderPropertyGroup(bpy.types.PropertyGroup):
                                             description="Write cameras.sfm (AliceVision SfMData with known intrinsics and poses) in the export folder. Needs the Beauty render",
                                             default=True)
     bool_export_visp: bpy.props.BoolProperty(name="Export ViSP poses",
-                                             description="Write the object pose in the camera frame (cMo) of every image and the camera parameters in the ViSP format (visp folder)",
+                                             description="Write a visp folder readable by the ViSP Blender tutorial: color images (JPEG), metric depth (OpenEXR), object pose in the camera frame (cMo) and camera parameters",
                                              default=False)
     vispObject: bpy.props.PointerProperty(name="Object", type=bpy.types.Object,
                                           description="Object whose pose is exported for ViSP. If empty, the world origin is used")
@@ -634,6 +634,9 @@ class RenderOperator(bpy.types.Operator):
                 light.data.energy = 0
 
         # ----------- CAMERA DATA EXPORT -----------#
+        if renderProp.bool_export_visp and not renderProp.bool_beauty:
+            self.report({'WARNING'},
+                        "ViSP export: no color images (images/*.jpg) without the Beauty render")
         if renderProp.bool_export_sfm and not renderProp.bool_beauty:
             self.report({'WARNING'},
                         "Meshroom SfM export skipped: it needs the Beauty render")

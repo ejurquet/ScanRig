@@ -238,7 +238,29 @@ def check_visp(img_dir, cameras):
     pose, its translation is the origin in the (computer vision) camera frame. """
     xml = open(os.path.join(img_dir, 'visp', 'camera.xml')).read()
     check('<px>' in xml and 'perspectiveProjWithoutDistortion' in xml, "camera.xml is incomplete")
-    for img in cameras['images']:
+    check(not any(f.endswith(('_vispdepth.exr',)) or '_vispdepth' in f for f in os.listdir(img_dir)),
+          "temporary ViSP depth files left in the export folder")
+    for index, img in enumerate(cameras['images'], start=1):
+        # Same names and numbering as the ViSP tutorial reader (from 1, no gap)
+        check(img['visp_image'] == os.path.join('visp', 'images', f"{index:04d}.jpg") and
+              img['visp_depth'] == os.path.join('visp', 'depth', f"Image{index:04d}.exr") and
+              img['visp_pose'] == os.path.join('visp', 'camera_poses', f"Camera_{index:03d}.txt"),
+              f"ViSP file names of image {index}: {img['visp_image']}, {img['visp_depth']}, {img['visp_pose']}")
+
+        jpg = oiio.ImageBuf(os.path.join(img_dir, img['visp_image']))
+        check(jpg.nchannels == 3 and jpg.spec().format == oiio.UINT8, f"{img['visp_image']}: not an 8-bit RGB image")
+        jpg_px = jpg.get_pixels(oiio.FLOAT)
+        check(jpg_px.max() > 0.1, f"{img['visp_image']}: image is black")
+        saturated = (jpg_px.min(axis=2) >= 0.999).mean()
+        check(saturated < 0.01, f"{img['visp_image']}: {saturated:.1%} of white pixels (overexposed)")
+
+        depth = oiio.ImageBuf(os.path.join(img_dir, img['visp_depth']))
+        check(depth.nchannels == 3, f"{img['visp_depth']}: {depth.nchannels} channels instead of 3")
+        z = depth.get_pixels(oiio.FLOAT)[..., 0]
+        distance = np.linalg.norm(img['blender']['centre'])
+        check(distance - 0.3 < z.min() < distance,
+              f"{img['visp_depth']}: nearest depth {z.min():.3f} m, camera at {distance:.3f} m")
+
         c_m_o = np.loadtxt(os.path.join(img_dir, img['visp_pose']))
         check(c_m_o.shape == (4, 4), f"{img['visp_pose']}: not a 4x4 matrix")
         check(np.allclose(c_m_o[:3, :3] @ c_m_o[:3, :3].T, np.eye(3), atol=1e-5),

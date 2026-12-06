@@ -17,8 +17,10 @@ During a render, every rendered image is registered in a CameraExporter. At the
 end of the render, the exporter writes:
     - cameras.json : generic JSON (OpenGL conventions), usable outside of Blender.
     - cameras.sfm  : AliceVision / Meshroom SfMData file with known intrinsics and poses.
-    - visp/        : ViSP files: camera.xml (intrinsics) and camera_poses/Camera_NNN.txt
-                     (object pose in the camera frame, cMo, one 4x4 matrix per image).
+    - visp/        : sequence readable by the ViSP Blender tutorial reader:
+                     images/NNNN.jpg (color), depth/ImageNNNN.exr (metric depth),
+                     camera_poses/Camera_NNN.txt (object pose in the camera frame, cMo)
+                     and camera.xml (intrinsics). Numbered from 1.
 
 Coordinate systems:
     - Blender world      : right-handed, Z up.
@@ -172,6 +174,7 @@ class CameraExporter:
         self.visp_object = None  # object whose pose is exported for ViSP (None = world origin)
         self.visp = False
         self.exif = False  # write EXIF metadata in the beauty images
+        self.display_view = ("sRGB", "Standard")  # scene display transform, for the ViSP JPEG images
 
     def set_output_format(self, file_format, png_bits, depth_near, depth_far):
         """ Describe how the rendered images are encoded (written in cameras.json). """
@@ -213,6 +216,7 @@ class CameraExporter:
 
         context.view_layer.update()  # make sure matrix_world is up to date
         scene = context.scene
+        self.display_view = (scene.display_settings.display_device, scene.view_settings.view_transform)
 
         cam_data = cam_obj.data
         if cam_data.name not in self.intrinsics:
@@ -249,6 +253,7 @@ class CameraExporter:
 
         self.images.append({
             'image': image,
+            'visp_depth': _find_output(self.img_dir, img_name, '_vispdepth'),
             'name': img_name,
             'camera_name': cam_obj.name,
             'camera_id': int(match.group(1)) if match else None,
@@ -296,6 +301,8 @@ class CameraExporter:
                 'turntable_deg': img['turntable_deg'],
                 'frame': img['frame'],
                 'visp_pose': self._visp_pose_name(i) if self.visp else None,
+                'visp_image': self._visp_image_name(i) if self.visp else None,
+                'visp_depth': self._visp_depth_name(i) if self.visp else None,
                 'centre': list(center_gl),
                 'rotation': _matrix_to_list(rot_c2w_gl),
                 'view_matrix': _matrix_to_list(view),
@@ -332,9 +339,52 @@ class CameraExporter:
     def _visp_pose_name(index):
         return os.path.join('visp', 'camera_poses', f"Camera_{index + 1:03d}.txt")
 
+    @staticmethod
+    def _visp_image_name(index):
+        return os.path.join('visp', 'images', f"{index + 1:04d}.jpg")
+
+    @staticmethod
+    def _visp_depth_name(index):
+        return os.path.join('visp', 'depth', f"Image{index + 1:04d}.exr")
+
+    def _to_jpeg(self, src, dst):
+        """ Convert a rendered image to an 8-bit JPEG.
+
+        PNG renders already have the scene display transform applied. OpenEXR renders
+        are scene linear: the scene display and view transform (e.g. sRGB / AgX) is applied,
+        so the JPEG looks like the PNG render (the scene look and exposure are ignored).
+        """
+        buf = oiio.ImageBuf(src)
+        if buf.nchannels > 3:
+            buf = oiio.ImageBufAlgo.channels(buf, (0, 1, 2))
+        if src.lower().endswith('.exr'):
+            display, view = self.display_view
+            converted = oiio.ImageBufAlgo.ociodisplay(buf, display, view, "Linear Rec.709")
+            if converted.has_error:
+                print(f"ScanRig ViSP: display transform {display} / {view} failed, plain sRGB used")
+                converted = oiio.ImageBufAlgo.colorconvert(buf, "Linear Rec.709", "sRGB")
+            buf = converted
+        buf.specmod().attribute("compression", "jpeg:95")
+        buf.set_write_format(oiio.UINT8)
+        if not buf.write(dst):
+            print(f"ScanRig ViSP: cannot write {dst}: {buf.geterror()}")
+
     def _write_visp(self):
         visp_dir = os.path.join(self.img_dir, 'visp')
-        os.makedirs(os.path.join(visp_dir, 'camera_poses'), exist_ok=True)
+        for sub in ('camera_poses', 'images', 'depth'):
+            os.makedirs(os.path.join(visp_dir, sub), exist_ok=True)
+
+        if oiio is None:
+            print("ScanRig ViSP: OpenImageIO not available, images/*.jpg not written")
+        for i, img in enumerate(self.images):
+            # Color image, as JPEG
+            if img['image'] is not None and oiio is not None:
+                self._to_jpeg(os.path.join(self.img_dir, img['image']),
+                              os.path.join(self.img_dir, self._visp_image_name(i)))
+            # Metric depth
+            if img['visp_depth'] is not None:
+                os.replace(os.path.join(self.img_dir, img['visp_depth']),
+                           os.path.join(self.img_dir, self._visp_depth_name(i)))
 
         # Object pose in the camera frame (computer vision camera axes), as in the
         # ViSP Blender tutorial: cMo = M * (camera world matrix)^-1 * (object world matrix)

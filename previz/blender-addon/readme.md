@@ -59,7 +59,11 @@ There are several buttons you can play with.
             The encoding of every map is described in the `pass_encoding` block of *cameras.json*.
           - **Export cameras JSON:** Write *cameras.json* in the export folder: intrinsics (focal length, sensor size, principal point) and pose (centre, rotation, view matrix) of every rendered image, in OpenGL conventions. The `conventions` block at the top of the file describes every field.
           - **Export Meshroom SfM:** Write *cameras.sfm* in the export folder: an AliceVision SfMData file with the known (locked) intrinsics and poses, to be used in Meshroom. Needs the *Beauty* render.
-          - **Export ViSP poses:** Write a *visp* folder in the export folder, in the format of the [ViSP Blender tutorial](https://visp-doc.inria.fr/doxygen/visp-3.2.0/tutorial-tracking-mb-generic-rgbd-Blender.html): *camera.xml* (camera parameters) and *camera_poses/Camera_NNN.txt* (pose of the chosen **Object** in the camera frame, cMo, one 4x4 matrix per image). If no object is chosen, the world origin is used. The image of each pose file is given by the `visp_pose` field of *cameras.json*.
+          - **Export ViSP poses:** Write a *visp* folder in the export folder, readable as is by the reader of the [ViSP Blender tutorial](https://visp-doc.inria.fr/doxygen/visp-3.2.0/tutorial-tracking-mb-generic-rgbd-Blender.html) (numbered from 1):
+              - *images/NNNN.jpg*: color images (beauty render; OpenEXR renders are converted with the scene display transform). Needs the *Beauty* render and OpenImageIO.
+              - *depth/ImageNNNN.exr*: metric depth (3-channel float OpenEXR), rendered whatever the chosen **Format**.
+              - *camera_poses/Camera_NNN.txt*: pose of the chosen **Object** in the camera frame (cMo, 4x4 matrix). If no object is chosen, the world origin is used.
+              - *camera.xml*: camera parameters (vpXmlParserCamera format).
           - **Start Render:** Start the rendering process. Please, make sure to open the console (on Windows, you can do it inside *Window/Toggle System Console* - on Linux/OSX, it is better to launch Blender directly with the terminal). When a camera will have completed its task, you will have to tell if you want to continue the process or not (with the console).
 
 :construction: Before launching the render, you **have to save** the Blender file. If you do not, the script will crash because it needs the project to be saved somewhere to create a folder *img* next to it for saving the renders.
